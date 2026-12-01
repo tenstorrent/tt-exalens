@@ -19,7 +19,12 @@ from ttexalens.firmware_telemetry import FirmwareTelemetry
 from ttexalens.hardware.arc_block import ArcBlock
 from ttexalens.hardware.noc_block import NocBlock
 from ttexalens.hardware.risc_debug import RiscDebug
-from ttexalens.hardware.tensix_registers_description import TensixDebugBusDescription, TensixRegisterDescription
+from ttexalens.pack_unpack_regfile import TensixDataFormat
+from ttexalens.hardware.tensix_registers_description import (
+    TensixDebugBusDescription,
+    TensixRegisterDescription,
+    TensixState,
+)
 from ttexalens.umd_device import UmdDevice, TimeoutDeviceRegisterError
 from ttexalens import util as util
 
@@ -79,6 +84,52 @@ class TensixInstructions:
 
     @staticmethod
     def TT_OP_SHIFTXB(addr_mode, rot_shift, shift_row) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SETC16(setc16_reg, setc16_value) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SETDMAREG(Payload_SigSelSize, Payload_SigSel, SetSignalsMode, RegIndex16b) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_STOREIND(MemHierSel, SizeSel, RegSizeSel, OffsetIndex, AutoIncSpec, DataRegIndex, AddrRegIndex) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SEMINIT(max_value, init_value, sem_sel) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SEMPOST(sem_sel) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SEMGET(sem_sel) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SEMWAIT(stall_res, sem_sel, wait_sem_cond) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_ELWADD(clear_dvalid, dest_accum_en, instr_mod19, addr_mode, dst) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_SFPLOADI(lreg_ind, instr_mod0, imm16) -> int:
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_UNPACR_NOP(*args) -> int:
+        # Blackhole and Wormhole encode UNPACR_NOP with different operands.
+        raise NotImplementedError
+
+    @staticmethod
+    def TT_OP_PACR(*args) -> int:
+        # Blackhole and Wormhole encode PACR with different operands.
         raise NotImplementedError
 
 
@@ -152,7 +203,6 @@ class Device:
         self._context = context
         self._umd_device = umd_device
         self._soc_descriptor = umd_device.soc_descriptor
-        self._has_jtag = umd_device.is_jtag_capable
         self.is_local = umd_device.is_mmio_capable
         self._init_coordinate_systems()
 
@@ -570,6 +620,14 @@ class Device:
 
     @abstractmethod
     def get_tensix_debug_bus_description(self) -> TensixDebugBusDescription:
+        pass
+
+    @abstractmethod
+    def get_tensix_state_type(self) -> type[TensixState]:
+        pass
+
+    @abstractmethod
+    def get_tensix_data_formats(self) -> dict[TensixDataFormat, int]:
         pass
 
     def get_block_locations(self, block_type="functional_workers") -> list[OnChipCoordinate]:

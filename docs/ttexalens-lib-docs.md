@@ -3,7 +3,7 @@
 ## init_ttexalens
 
 ```
-init_ttexalens(init_jtag: bool = False, noc_id: NocId = NocId.NOC1, simulation_directory: str | None = None, noc_failover: bool = True, safe_mode: bool = True, serve_over_sockets: bool = False) -> Context
+init_ttexalens(noc_id: NocId = NocId.NOC1, simulation_directory: str | None = None, noc_failover: bool = True, safe_mode: bool = True, serve_over_sockets: bool = False) -> Context
 ```
 
 
@@ -15,7 +15,6 @@ Interfacing device is local, through pybind.
 
 ### Args
 
-- `init_jtag` *(bool)*: Whether to initialize JTAG interface. Default is False.
 - `noc_id` *(NocId)*: NOC used for all communication with the device, including topology discovery
 (NocId.NOC0, NocId.NOC1, or NocId.SYSTEM_NOC). Default is NocId.NOC1 except for Quasar which uses NocId.NOC0 as default.
 - `simulation_directory` *(str, optional)*: If specified, describes the simulator. Either a path to
@@ -595,7 +594,7 @@ Writes a 32-bit word to the specified RISC-V core's private memory.
 ## get_tensix_state
 
 ```
-get_tensix_state(location: str | OnChipCoordinate, l1_address: int | None = None, device_id: int = 0, context: Context | None = None) -> TensixState
+get_tensix_state(location: str | OnChipCoordinate, l1_address: int | None = None, neo_id: int | None = None, device_id: int = 0, context: Context | None = None) -> TensixState
 ```
 
 
@@ -604,16 +603,13 @@ get_tensix_state(location: str | OnChipCoordinate, l1_address: int | None = None
 Gets the tensix state for the given device and location.
 Args:
 location (str | OnChipCoordinate): Either X-Y (noc0/translated) or X,Y (logical) location on chip in string format, dram channel (e.g. ch3, d0,0), or OnChipCoordinate object.
-l1_address (int, optional): L1 address to use for reading debug bus signals atomically. If None, debug bus signals are read unsafely.
+l1_address (int, optional): L1 address to use for reading debug bus signals atomically. If None, debug bus signals are read unsafely. Not supported on Quasar.
+neo_id (int | None, optional): NEO ID of the Tensix. Required on Quasar.
 device_id (int, default 0):     ID number of device to read from.
 context (Context, optional): TTExaLens context object used for interaction with device. If None, global context is used and potentailly initialized.
 Returns:
-TensixState: Tensix state for the given device and location.
+TensixState: Tensix state for the given device and location, as the architecture's subclass (WormholeTensixState, BlackholeTensixState or QuasarTensixState).
 
-
-
-
-## TensixState
 
 
 
@@ -730,9 +726,10 @@ Returns a tuple with the coordinates in the specified coordinate system.
 
 
 ```
-to_user_str(self) -> str
+to_user_str(self, neo_id: int | None = None) -> str
 ```
 Returns a string representation of the coordinate that is suitable for the user.
+- `neo_id` *(int | None)*: NEO to add to the string, if the block at this coordinate has NEOs.
 ### change_device
 
 
@@ -887,6 +884,10 @@ Check if the verbosity level is supported and should be printed.
 
 
 
+A device read or write timed out, which usually means the PCIe link to the device failed.
+The device, and often the host, may need a reset or a reboot before it works again.
+NOC failover retries the access on the other NOC, but that rarely recovers from this error,
+so don't retry it or keep using the device after it.
 ## RestrictedMemoryAccessError
 
 
