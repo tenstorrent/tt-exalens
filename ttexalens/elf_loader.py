@@ -214,8 +214,16 @@ class ElfLoader:
                         read_data = bytearray(len(section.data))
                         self.read_block(address, read_data)
                         if memoryview(read_data) != section.data:
+                            expected = bytes(section.data)
+                            differing = [i for i in range(len(expected)) if read_data[i] != expected[i]]
+                            first, last = differing[0], differing[-1]
+                            read_again = bytearray(len(section.data))
+                            self.read_block(address, read_again)
                             raise TTException(
-                                f"Verification failed for section {section.name} at address 0x{address:08x} on RISC {self.risc_debug.risc_location}: data read back differs from the ELF."
+                                f"Verification failed for section {section.name} at address 0x{address:08x} on RISC {self.risc_debug.risc_location}: "
+                                f"{len(differing)} of {len(expected)} bytes differ in 0x{address + first:08x}-0x{address + last:08x}. "
+                                f"At 0x{address + first:08x} the ELF has {expected[first:first + 16].hex()} and the device {bytes(read_data[first:first + 16]).hex()}. "
+                                f"A second read returns {'the same' if read_again == read_data else 'different'} bytes."
                             )
                         if util.VERBOSE_ENABLED:
                             util.VERBOSE(
