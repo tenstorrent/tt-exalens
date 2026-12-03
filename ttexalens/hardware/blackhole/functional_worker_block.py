@@ -252,6 +252,7 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
 
     def _update_memory_maps(self):
         private_memory_unsafe_reason = "Risc data private memory is marked unsafe due to potential blackhole hardware bug, see tt-exalens:#907/#908."
+        trisc2_unsafe_reason = "Trisc2 debug reads are marked unsafe due to a blackhole hardware bug that returns wrong data at some addresses, see tt-exalens:#528."
         self.noc_memory_map.initialize_blocks(
             [
                 MemoryMapBlockInfo("l1", self.l1, safe_to_write=True),
@@ -494,7 +495,7 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
         self.trisc2.memory_map.initialize_blocks(
             [
                 MemoryMapBlockInfo("l1", self.l1, safe_to_write=True),
-                MemoryMapBlockInfo("data_private_memory", self.trisc2.data_private_memory, safe_to_read=lambda address, num_bytes: address % 16 + num_bytes <= 8, safe_to_write=True, access_check=lambda: not self.get_risc_debug("trisc2").is_in_reset()),  # type: ignore
+                MemoryMapBlockInfo("data_private_memory", self.trisc2.data_private_memory, safe_to_read=lambda address, num_bytes: address % 16 + num_bytes <= 8, safe_to_write=True, access_check=lambda: not self.get_risc_debug("trisc2").is_in_reset(), unsafe_reason=trisc2_unsafe_reason),  # type: ignore
                 MemoryMapBlockInfo("tdma_regs", self.tdma_regs, safe_to_read=False),
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
                 MemoryMapBlockInfo("pic_regs", self.pic_regs),
@@ -514,9 +515,9 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
                 MemoryMapBlockInfo(
                     "t2_gprs",
                     MemoryBlock(size=0x100, address=DeviceAddress(private_address=0xFFE00000)),
-                    # trisc2 can only read the words at address % 16 of 0 and 4 (tt-exalens#528)
                     safe_to_read=lambda address, num_bytes: address % 16 + num_bytes <= 8,
                     safe_to_write=True,
+                    unsafe_reason=trisc2_unsafe_reason,
                 ),
                 MemoryMapBlockInfo(
                     "t2_instruction_buffer",
