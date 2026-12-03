@@ -74,7 +74,7 @@ MEMORY
     NCRISC_THREAD_LOCAL_MEM : ORIGIN = ORIGIN(NCRISC_LOADER_CODE_MEM) + LENGTH(NCRISC_LOADER_CODE_MEM), LENGTH = 16K
 
 
-    /* ETH L1 layout. 0x0-0x1FFF is the ETH firmware's data area, and ARC firmware keeps writing 0x20-0x27. */
+    /* ETH L1 layout. 0x0-0x1FFF is the ETH firmware's data area, and 0x20-0x27 changes even while the erisc is in reset. */
     ERISC_CODE              : ORIGIN = L1_BASE + 8K, LENGTH = 16K
     ERISC_LOADER_INIT_MEM   : ORIGIN = ORIGIN(ERISC_CODE) + LENGTH(ERISC_CODE), LENGTH = ERISC_LDM_LENGTH
     ERISC_THREAD_LOCAL_MEM  : ORIGIN = ORIGIN(ERISC_LOADER_INIT_MEM) + LENGTH(ERISC_LOADER_INIT_MEM), LENGTH = 16K

@@ -61,7 +61,16 @@ The loader writes each section through one of these routes:
 - the L1 access, for L1
 - the NOC, at the section's own address, for any other address
 
-On Blackhole, safe mode refuses NOC access to RISC local data memory.
+On the first three routes, a section that runs past the end of the memory it starts in raises `RestrictedMemoryAccessError`.
+
+On Blackhole, safe mode refuses NOC access to RISC local data memory, so an ELF with a section there loads only with safe mode off.
+The loader then writes and reads that section through the NOC window of the local data memory.
 
 With `verify_write` (the default) every section is read back over the same route, and a difference raises `TTException`.
 The ELF is then not recorded as loaded, and `run_elf` leaves the core in reset.
+
+A core without a start-address register, such as the Wormhole erisc, starts at a jump that the loader writes at its reset address.
+The loader always reads that jump back, and a difference raises `TTException`.
+
+On Wormhole ETH cores, L1 0x0-0x1FFF is the ETH firmware's data area, and 0x20-0x27 changes even while the erisc is in reset.
+Verification of a section there fails at random, so the erisc kernels in `riscv-src` start at 0x2000.

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ttexalens import util
-from ttexalens.exceptions import TTException
+from ttexalens.exceptions import RestrictedMemoryAccessError, TTException
 from ttexalens.elf import ElfFile
 from ttexalens.hardware.memory_block import MemoryBlock
 from ttexalens.hardware.risc_debug import RiscDebug
@@ -82,13 +82,16 @@ class ElfLoader:
             memory_block.address.private_address <= address < memory_block.address.private_address + memory_block.size
         )
 
-    def __private_memory_noc_address(self, private_address: int) -> int | None:
+    def __private_memory_noc_address(self, private_address: int, size: int) -> int | None:
         for block in (self.risc_debug.get_data_private_memory(), self.risc_debug.get_code_private_memory()):
             if (
                 block is not None
                 and ElfLoader.__inside_private_memory(block, private_address)
                 and block.address.noc_address is not None
             ):
+                last_address = private_address + max(size, 1) - 1
+                if not ElfLoader.__inside_private_memory(block, last_address):
+                    raise RestrictedMemoryAccessError(private_address, last_address, self.risc_debug.risc_location)
                 return block.translate_to_noc_address(private_address)
         return None
 
@@ -111,7 +114,7 @@ class ElfLoader:
         ):
             # Use debug interface
             self.write_block_through_debug(private_address, data)
-        elif (noc_address := self.__private_memory_noc_address(private_address)) is not None:
+        elif (noc_address := self.__private_memory_noc_address(private_address, len(data))) is not None:
             self.location.noc_write(noc_address, data)
         elif self.l1_block is not None and self.l1_block.memory_block.contains_private_address(private_address):
             self.l1_mem_access.write(private_address, data)
@@ -137,7 +140,7 @@ class ElfLoader:
         ):
             # Use debug interface
             self.read_block_through_debug(private_address, buffer)
-        elif (noc_address := self.__private_memory_noc_address(private_address)) is not None:
+        elif (noc_address := self.__private_memory_noc_address(private_address, len(buffer))) is not None:
             self.location.noc_read(noc_address, buffer)
         elif self.l1_block is not None and self.l1_block.memory_block.contains_private_address(private_address):
             self.l1_mem_access.read(private_address, buffer)
