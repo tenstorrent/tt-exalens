@@ -53,7 +53,12 @@ class TestTelemetryTagFormats(unittest.TestCase):
             ("gddr_status", 0x55555555, "trained 0-7, BIST passed 0-7"),
             ("gddr_status", 0x00030005, "trained 0-1, BIST passed none, BIST failed 0"),
             ("flash_bundle_version", 0x130F0000, "19.15.0"),
-            ("gddr_fw_version", 0x00020010, "0.2.0.16"),
+            ("gddr_fw_version", 0x00020010, "2.16"),
+            ("gddr_fw_version", 0, "not reported"),
+            ("gddr_0_1_corr_errs", 0x00000100, "GDDR0: 0 read, 1 write; GDDR1: 0 read, 0 write"),
+            ("gddr_6_7_corr_errs", 0x04030201, "GDDR6: 1 read, 2 write; GDDR7: 3 read, 4 write"),
+            ("gddr_uncorr_errs", 0, "none"),
+            ("gddr_uncorr_errs", 0x8005, "read GDDR 0-1, write GDDR 7"),
             ("l2cpu_fw_version", 0, "not reported"),
             ("fan_rpm", 0xFFFFFFFF, "no fan control"),
             ("enabled_tensix_col", 0x37BF, "0-5,7-10,12-13 (12)"),
@@ -88,10 +93,11 @@ class TestTelemetryValueStyle(unittest.TestCase):
             ("not set", "host_aiclk_limit", 0, "not set", "dim"),
             ("disabled throttler", "kernel_throttler", 0, "disabled, stop-NOPs at firmware default", "dim"),
             ("normal value", "aiclk", 1350, "1350 MHz", None),
-            ("uncorrected errors", "gddr_uncorr_errs", 1, "1", "bold red"),
+            ("uncorrected errors", "gddr_uncorr_errs", 1, "read GDDR 0", "bold red"),
+            ("no uncorrected errors", "gddr_uncorr_errs", 0, "none", "dim"),
             ("thermal trip", "therm_trip_count", 2, "2", "bold red"),
             ("no thermal trip", "therm_trip_count", 0, "0", None),
-            ("corrected errors", "gddr_2_3_corr_errs", 3, "3", "yellow"),
+            ("corrected errors", "gddr_2_3_corr_errs", 3, "GDDR2: 3 read, 0 write; GDDR3: 0 read, 0 write", "yellow"),
             ("smbus errors", "smbus_errors", 1, "1", "yellow"),
             ("gddr trained", "gddr_status", 0x55555555, "", None),
             ("gddr BIST failed", "gddr_status", 0x00030005, "", "bold red"),
@@ -123,6 +129,9 @@ class TestTelemetryValueStyle(unittest.TestCase):
     def test_wormhole_status_layouts_are_shown_raw(self):
         self.assertEqual(WORMHOLE_TAG_FORMATS[tag("gddr_status")](0x222222), "0x00222222")
         self.assertEqual(WORMHOLE_TAG_FORMATS[tag("eth_live_status")](0x0C143EDF), "0x0c143edf")
+        self.assertEqual(WORMHOLE_TAG_FORMATS[tag("gddr_fw_version")](0x00020010), "0x00020010")
+        self.assertEqual(WORMHOLE_TAG_FORMATS[tag("gddr_0_1_corr_errs")](0x100), "0x00000100")
+        self.assertEqual(WORMHOLE_TAG_FORMATS[tag("gddr_uncorr_errs")](0x1), "0x00000001")
 
     def test_hidden_tags(self):
         values: TagValues = {tag("aiclk"): 1350, tag("asic_id"): None, tag("vreg_temperature"): 0}

@@ -102,6 +102,11 @@ def _version(value: int) -> str:
     return f"{major}.{minor}.{patch}" + (f".{build}" if build else "")
 
 
+def _gddr_fw_version(value: int) -> str:
+    # Blackhole firmware publishes (major << 16) | minor of the GDDR (MRISC) firmware
+    return f"{value >> 16}.{value & 0xFFFF}" if value else "not reported"
+
+
 def _blackhole_eth_fw_version(value: int) -> str:
     # The firmware does not document this packing. Blackhole ETH firmware versions read as major.minor.patch bytes.
     return f"{(value >> 16) & 0xFF}.{(value >> 8) & 0xFF}.{value & 0xFF}"
@@ -165,6 +170,29 @@ def _gddr_pair_temperature(first_instance: int) -> Callable[[int], str]:
         return f"{dies[1]}/{dies[0]}, {dies[3]}/{dies[2]} °C"
 
     return format
+
+
+def _gddr_pair_corrected_errors(first_instance: int) -> Callable[[int], str]:
+    # Each byte is one 8-bit counter: [7:0] read and [15:8] write errors of the first instance,
+    # [23:16] read and [31:24] write errors of the second.
+    def format(value: int) -> str:
+        counts = [(value >> shift) & 0xFF for shift in (0, 8, 16, 24)]
+        return (
+            f"GDDR{first_instance}: {counts[0]} read, {counts[1]} write; "
+            f"GDDR{first_instance + 1}: {counts[2]} read, {counts[3]} write"
+        )
+
+    return format
+
+
+def _gddr_uncorrected_errors(value: int) -> str:
+    # Bit 2*i flags an uncorrected read error of GDDR instance i, bit 2*i+1 an uncorrected write error
+    def instances(bit_offset: int) -> int:
+        return sum(1 << gddr for gddr in range(GDDR_INSTANCE_COUNT) if value & (1 << (bit_offset + 2 * gddr)))
+
+    read, write = instances(0), instances(1)
+    parts = ([f"read GDDR {_bit_list(read)}"] if read else []) + ([f"write GDDR {_bit_list(write)}"] if write else [])
+    return ", ".join(parts) if parts else "none"
 
 
 def _on_off(value: int) -> str:
@@ -274,7 +302,7 @@ TELEMETRY_TAGS: list[TelemetryTag] = [
     TelemetryTag(22, "gddr_status", _gddr_status, aliases=("ddr_status",)),
     TelemetryTag(23, "gddr_speed", _unit("Mbps"), aliases=("ddr_speed",)),
     TelemetryTag(24, "eth_fw_version", _blackhole_eth_fw_version),
-    TelemetryTag(25, "gddr_fw_version", _version),
+    TelemetryTag(25, "gddr_fw_version", _gddr_fw_version),
     TelemetryTag(26, "dm_app_fw_version", _version),
     TelemetryTag(27, "dm_bl_fw_version", _version),
     TelemetryTag(28, "flash_bundle_version", _version),
@@ -295,11 +323,11 @@ TELEMETRY_TAGS: list[TelemetryTag] = [
     TelemetryTag(43, "gddr_2_3_temp", _gddr_pair_temperature(2)),
     TelemetryTag(44, "gddr_4_5_temp", _gddr_pair_temperature(4)),
     TelemetryTag(45, "gddr_6_7_temp", _gddr_pair_temperature(6)),
-    TelemetryTag(46, "gddr_0_1_corr_errs", _count),
-    TelemetryTag(47, "gddr_2_3_corr_errs", _count),
-    TelemetryTag(48, "gddr_4_5_corr_errs", _count),
-    TelemetryTag(49, "gddr_6_7_corr_errs", _count),
-    TelemetryTag(50, "gddr_uncorr_errs", _count),
+    TelemetryTag(46, "gddr_0_1_corr_errs", _gddr_pair_corrected_errors(0)),
+    TelemetryTag(47, "gddr_2_3_corr_errs", _gddr_pair_corrected_errors(2)),
+    TelemetryTag(48, "gddr_4_5_corr_errs", _gddr_pair_corrected_errors(4)),
+    TelemetryTag(49, "gddr_6_7_corr_errs", _gddr_pair_corrected_errors(6)),
+    TelemetryTag(50, "gddr_uncorr_errs", _gddr_uncorrected_errors),
     TelemetryTag(51, "max_gddr_temp", _unit("°C")),
     TelemetryTag(52, "asic_location", _count),
     TelemetryTag(53, "board_power_limit", _unit("W")),
@@ -344,11 +372,18 @@ TELEMETRY_TAGS: list[TelemetryTag] = [
 ]
 
 # Wormhole firmware packs some tags differently, and its AICLK arbiters are not the Blackhole ones.
-# The bit layouts of ETH_LIVE_STATUS and GDDR_STATUS are documented for Blackhole only, so Wormhole shows them raw.
+# The bit layouts of ETH_LIVE_STATUS, GDDR_STATUS, GDDR_FW_VERSION and the GDDR error tags are documented
+# for Blackhole only, so Wormhole shows them raw.
 WORMHOLE_TAG_FORMATS: dict[int, Callable[[int], str]] = {
     21: _hex,
     22: _hex,
     24: _wormhole_eth_fw_version,
+    25: _hex,
+    46: _hex,
+    47: _hex,
+    48: _hex,
+    49: _hex,
+    50: _hex,
     65: _aiclk_arbiter([]),
     66: _aiclk_arbiter([]),
     67: _enabled_arbiters([]),

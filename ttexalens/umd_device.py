@@ -487,7 +487,7 @@ class UmdDevice:
         Must be called from an `except` block: `operation` repeats the read, `retry` restarts the whole call after a reset.
         """
         # Switching the active ETH core only changes how remote (non-mmio) devices are reached.
-        if self._is_mmio_capable or not self._active_eth_coords_on_mmio_chip:
+        if self.is_simulation or self._is_mmio_capable or not self._active_eth_coords_on_mmio_chip:
             raise
         try:
             if util.DEBUG_ENABLED:
@@ -522,6 +522,9 @@ class UmdDevice:
                 util.DEBUG(f"Reset detected during {operation_name}, reinitializing device and retrying...")
             self.__reinit_device_after_sigbus()
             return retry()
+        except (tt_umd.error.DeviceTimeoutError, TimeoutDeviceRegisterError):
+            # A timeout usually means the PCIe link failed: don't touch the device again to recover
+            raise
         except Exception:
             return self.__retry_after_eth_reconfiguration(operation_name, do_operation, retry)
 
@@ -554,6 +557,9 @@ class UmdDevice:
                 util.DEBUG("Reset detected during get_firmware_version, reinitializing device and retrying...")
             self.__reinit_device_after_sigbus()
             return self.get_firmware_version(noc_id)
+        except (tt_umd.error.DeviceTimeoutError, TimeoutDeviceRegisterError):
+            # A timeout usually means the PCIe link failed: don't touch the device again to recover
+            raise
         except Exception:
             firmware_version = self.__retry_after_eth_reconfiguration(
                 "get_firmware_version", do_read, lambda: self.get_firmware_version(noc_id)

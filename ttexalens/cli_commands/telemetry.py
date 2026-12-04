@@ -22,8 +22,10 @@ Description:
   Each value is shown in the units of its tag, or decoded into its fields: temperatures in °C, clocks
   in MHz, versions as major.minor.patch, enabled blocks as index ranges with their count. Identifiers and fields the
   firmware does not document are shown in hexadecimal. GDDR temperatures are top/bottom die of each of
-  the two modules. Ethernet status lists cores with a live heartbeat and links that are up. On Wormhole,
-  Ethernet and GDDR status are shown in hexadecimal, because their bit layout is documented for Blackhole only.
+  the two modules. GDDR corrected errors are read and write counts of each module, and uncorrected errors
+  list the modules that had one. Ethernet status lists cores with a live heartbeat and links that are up.
+  On Wormhole, Ethernet and GDDR status, the GDDR firmware version and the GDDR error tags are shown in
+  hexadecimal, because their bit layout is documented for Blackhole only.
   Values are colored by meaning: red for errors, failures and thermal trips, yellow for warnings such
   as correctable errors, a temperature within 10 °C of the throttle limit, power or current at 90% of
   its limit, or AICLK held below its maximum by a limiting arbiter. Values that are not available or
@@ -289,12 +291,13 @@ def render_list(
 ) -> RenderableType:
     rows = [(name, tag_id) for name, tag_id in tags if show_all or any(is_shown(tag_id, values[d.id]) for d in devices)]
     if diff_only:
-        rows = [
-            (name, tag_id)
-            for name, tag_id in rows
-            if tag_id not in DIFF_IGNORED_TAGS
-            and len({format_value(d, tag_id, values[d.id].get(tag_id)) for d in devices}) > 1
-        ]
+        # Compare the style as well as the text: values that round to the same text can still fall on
+        # different sides of a limit, such as a temperature at the throttle limit.
+        def differs(tag_id: int) -> bool:
+            cells = [value_cell(d, tag_id, values[d.id]) for d in devices]
+            return len({(cell.plain, str(cell.style)) for cell in cells}) > 1
+
+        rows = [(name, tag_id) for name, tag_id in rows if tag_id not in DIFF_IGNORED_TAGS and differs(tag_id)]
 
     # The header stays in simple mode, because it names the devices
     table = Table(
