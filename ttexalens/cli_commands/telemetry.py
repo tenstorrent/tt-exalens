@@ -1,0 +1,387 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+# SPDX-License-Identifier: Apache-2.0
+"""
+Usage:
+  telemetry [--tag=<tags>] [--list] [--diff] [--all] [--watch=<seconds>] [-s] [-d <device-id>]
+
+Options:
+  --tag=<tags>        Comma separated list of telemetry tag names or IDs to read. [default: all]
+  --list              Print one table with a row per tag and a column per device.
+  --diff              Print only tags whose values differ between devices, apart from IDs and counters
+                      that always differ. Implies --list.
+  --all               Also print tags that the firmware does not publish or does not implement.
+  --watch=<seconds>   Read and redraw the telemetry every given number of seconds, until Ctrl+C.
+  -s, --simple        Print simple output, without table borders.
+
+Description:
+  Reads ARC firmware telemetry. For each device, prints a summary line (card, ASIC location, firmware,
+  AICLK, temperature, power), then the tags in tables grouped by topic (board, power, thermal, clocks,
+  AICLK arbitration, GDDR, Ethernet, harvesting, firmware), side by side as the terminal width allows.
+  With --list, prints all tags in one table instead, with a column per device, so devices can be compared.
+  Each value is shown in the units of its tag, or decoded into its fields: temperatures in °C, clocks
+  in MHz, versions as major.minor.patch, enabled blocks as index ranges with their count. Identifiers and fields the
+  firmware does not document are shown in hexadecimal. GDDR temperatures are top/bottom die of each of
+  the two modules. GDDR corrected errors are read and write counts of each module, and uncorrected errors
+  list the modules that had one. Ethernet status lists cores with a live heartbeat and links that are up.
+  On Wormhole, Ethernet and GDDR status, the GDDR firmware version and the GDDR error tags are shown in
+  hexadecimal, because their bit layout is documented for Blackhole only.
+  Values are colored by meaning: red for errors, failures and thermal trips, yellow for warnings such
+  as correctable errors, a temperature within 10 °C of the throttle limit, power or current at 90% of
+  its limit, or AICLK held below its maximum by a limiting arbiter. Values that are not available or
+  not set are dimmed. Tags that the firmware does not publish or implement are hidden, unless they are
+  named with --tag or --all is given.
+
+Examples:
+  telemetry --tag vcore,tdp,tdc,asic_temperature           # Read power and temperature of the current device
+  telemetry --tag aiclk,axiclk,arcclk                      # Read the clock frequencies
+  telemetry --tag 14,timer_heartbeat -d all                # Read tags by ID or name on all devices
+  telemetry --tag aiclk,tdp -s                             # Print without table borders
+  telemetry --tag aiclk,tdp,asic_temperature --list -d all  # List tags with a column per device
+"""
+
+import time
+
+from rich import box
+from rich.columns import Columns
+from rich.console import Group, RenderableType
+from rich.live import Live
+from rich.table import Table
+from rich.text import Text
+
+from ttexalens import util
+from ttexalens.command_parser import CommandMetadata, CommonCommandOptions, tt_docopt
+from ttexalens.context import Context
+from ttexalens.coordinate import OnChipCoordinate
+from ttexalens.device import Device
+from ttexalens.exceptions import TTException
+from ttexalens.firmware_telemetry import card_type, telemetry_tags_by_id, telemetry_tags_map
+from ttexalens.rich_formatters import console
+from ttexalens.uistate import UIState
+
+
+def is_supported(device: Device, location: OnChipCoordinate, neo_id: int | None = None) -> bool:
+    return (device.is_wormhole() or device.is_blackhole()) and device.firmware_telemetry.is_supported
+
+
+command_metadata = CommandMetadata(
+    short_name="tel",
+    long_name="telemetry",
+    type="high-level",
+    description=__doc__,
+    common_option_names=[CommonCommandOptions.Device],
+    is_supported=is_supported,
+)
+
+
+# Tags shown together, by topic. Tags missing here, such as ones only a newer UMD knows, go to "Other".
+TAG_GROUPS: dict[str, list[int]] = {
+    "Board": [1, 2, 83, 84, 85, 3, 61, 62, 52, 38, 40, 80],
+    "Power": [6, 9, 7, 64, 8, 55, 39, 54, 53, 73, 74],
+    "Thermal": [11, 56, 10, 12, 13, 60, 31, 41],
+    "Clocks": [14, 63, 70, 15, 16, 17, 18, 19, 20],
+    "AICLK arbitration": [69, 65, 66, 67, 68, 75, 76, 77],
+    "GDDR": [36, 22, 23, 51, 42, 43, 44, 45, 46, 47, 48, 49, 50, 25, 72],
+    "Ethernet": [35, 21, 24],
+    "Harvesting": [4, 34, 59, 37],
+    "Firmware": [28, 29, 26, 27, 30, 58, 57, 78, 79, 81, 82, 5, 33, 32, 71],
+}
+
+# Tags read for every device, even when not requested: the summary line and the limits that values are judged by
+BOARD_ID_HIGH, TDP, TDC, ASIC_TEMPERATURE, AICLK = 1, 7, 8, 11, 14
+ENABLED_ETH, ASIC_LOCATION, TDC_LIMIT_MAX, THM_LIMIT_THROTTLE, TDP_LIMIT_MAX = 35, 52, 55, 56, 64
+CONTEXT_TAGS = [BOARD_ID_HIGH, ASIC_LOCATION, AICLK, ASIC_TEMPERATURE, TDP]
+CONTEXT_TAGS += [THM_LIMIT_THROTTLE, ENABLED_ETH, TDP_LIMIT_MAX, TDC_LIMIT_MAX]
+
+# Values that mean "nothing to show"
+INACTIVE_TEXTS = {"N/A", "not implemented", "not reported", "not set", "none", "not read", "no fan control"}
+
+# Tags that differ between devices by nature, left out of --diff: board and ASIC IDs, ASIC location, heartbeat
+DIFF_IGNORED_TAGS = {2, 83, 84, 85, 3, 61, 62, 52, 32}
+
+GDDR_TEMPERATURE_TAGS = {42, 43, 44, 45}
+GDDR_TEMPERATURE_NOTE = "GDDR temperatures: top/bottom die of each module"
+
+# Approximate width of one grouped table, used to fit as many side by side as the terminal allows
+GROUP_TABLE_WIDTH = 58
+
+TagValues = dict[int, int | None]  # tag ID -> raw value, or None if the firmware does not publish the tag
+
+
+def group_tags(tags: list[tuple[str, int]]) -> dict[str, list[tuple[str, int]]]:
+    """Splits the requested tags into TAG_GROUPS, keeping group order and skipping empty groups."""
+    requested = dict((tag_id, name) for name, tag_id in tags)
+    groups: dict[str, list[tuple[str, int]]] = {}
+    grouped: set[int] = set()
+    for group, tag_ids in TAG_GROUPS.items():
+        rows = [(requested[tag_id], tag_id) for tag_id in tag_ids if tag_id in requested]
+        if rows:
+            groups[group] = rows
+            grouped.update(tag_ids)
+    other = [(name, tag_id) for name, tag_id in tags if tag_id not in grouped]
+    if other:
+        groups["Other"] = other
+    return groups
+
+
+def parse_tags(tags_arg: str | None) -> list[tuple[str, int]]:
+    """Turns the --tag argument into a list of (name, id) pairs, ordered by tag ID when all tags are requested.
+    Raises TTException for an unknown tag name or ID.
+    """
+    if not tags_arg or tags_arg == "all":
+        return [(tag.name, tag_id) for tag_id, tag in telemetry_tags_by_id.items()]
+
+    tags: list[tuple[str, int]] = []
+    for tag in tags_arg.split(","):
+        tag = tag.strip()
+        try:
+            tag_id = int(tag, 0)
+        except ValueError:
+            tag_id = telemetry_tags_map.get(tag.lower(), -1)
+            if tag_id < 0:
+                raise TTException(f"Unknown telemetry tag '{tag}'. Run 'telemetry --all' to list all tags.")
+        if tag_id not in telemetry_tags_by_id:
+            raise TTException(f"Unknown telemetry tag ID {tag_id}. Run 'telemetry --all' to list all tags.")
+        tags.append((telemetry_tags_by_id[tag_id].name, tag_id))
+    return tags
+
+
+def read_values(device: Device, tag_ids: list[int]) -> TagValues:
+    """Reads the given tags of a device. Tags the firmware does not publish read as None."""
+    telemetry = device.firmware_telemetry
+    return {
+        tag_id: device.read_firmware_telemetry_entry(None, tag_id) if telemetry.is_entry_available(tag_id) else None
+        for tag_id in dict.fromkeys(tag_ids)
+    }
+
+
+def is_shown(tag_id: int, values: TagValues) -> bool:
+    """Whether a tag has something to show: the firmware publishes it and implements it."""
+    return values.get(tag_id) is not None and telemetry_tags_by_id[tag_id].implemented
+
+
+def format_value(device: Device, tag_id: int, raw: int | None) -> str:
+    return "N/A" if raw is None else device.firmware_telemetry.format_entry(tag_id, raw)
+
+
+def value_style(tag_id: int, raw: int | None, text: str, values: TagValues, blackhole: bool = True) -> str | None:
+    """Returns the style that tells what a value means: red for errors, yellow for warnings, dim for nothing to show.
+
+    Args:
+        tag_id (int): ID of the tag.
+        raw (int | None): Raw value of the tag, or None if the firmware does not publish it.
+        text (str): The formatted value.
+        values (TagValues): All values read from the same device, for limits that the value is judged by.
+        blackhole (bool): Whether the device is a Blackhole. Status bit layouts are judged only on Blackhole.
+
+    Returns:
+        str | None: A Rich style, or None for a normal value.
+    """
+    if raw is None or text in INACTIVE_TEXTS or text.startswith("disabled"):
+        return "dim"
+    name = telemetry_tags_by_id[tag_id].name
+    if name in ("gddr_uncorr_errs", "therm_trip_count"):
+        return "bold red" if raw else None
+    if name.endswith("_corr_errs") or name == "smbus_errors":
+        return "yellow" if raw else None
+    # The bit layouts of these two are documented for Blackhole only
+    if name in ("gddr_status", "eth_live_status") and not blackhole:
+        return None
+    if name == "gddr_status":
+        # Odd bits are training errors ([15:0]) and BIST failures ([31:16])
+        return "bold red" if raw & 0xAAAAAAAA else None
+    if name == "eth_live_status":
+        enabled = values.get(ENABLED_ETH)
+        # An enabled Ethernet core without a live heartbeat
+        return "bold red" if enabled is not None and enabled & ~raw & 0xFFFF else None
+    if name == "asic_temperature":
+        throttle = values.get(THM_LIMIT_THROTTLE)
+        celsius = (raw - (1 << 32) if raw & 0x80000000 else raw) / 65536
+        if throttle and celsius >= throttle:
+            return "bold red"
+        return "yellow" if throttle and celsius >= throttle - 10 else None
+    if name in ("tdp", "tdc"):
+        limit = values.get(TDP_LIMIT_MAX if name == "tdp" else TDC_LIMIT_MAX)
+        return "yellow" if limit and raw >= 0.9 * limit else None
+    if name == "aiclk_ppm_info":
+        # A maximum arbiter other than fmax (0) holds AICLK below its maximum
+        return "yellow" if raw >> 16 == 1 and raw & 0xFFFF != 0 else None
+    return None
+
+
+def value_cell(device: Device, tag_id: int, values: TagValues) -> Text:
+    raw = values.get(tag_id)
+    text = format_value(device, tag_id, raw)
+    return Text(text, style=value_style(tag_id, raw, text, values, device.is_blackhole()) or "")
+
+
+def device_summary(device: Device, values: TagValues) -> Text:
+    """One line that identifies a device and shows its main readings."""
+    summary = Text(f"Device {device.id}", style="bold green")
+    parts: list[str] = []
+    board_id_high = values.get(BOARD_ID_HIGH)
+    if board_id_high is not None:
+        parts.append(card_type(board_id_high) or "unknown card")
+    if values.get(ASIC_LOCATION) is not None:
+        parts.append(f"ASIC {values[ASIC_LOCATION]}")
+    parts.append(f"firmware {device.firmware_version}")
+    for tag_id, label in ((AICLK, "AICLK "), (ASIC_TEMPERATURE, ""), (TDP, "")):
+        if values.get(tag_id) is not None:
+            parts.append(label + format_value(device, tag_id, values[tag_id]))
+    summary.append(" · " + " · ".join(parts))
+    return summary
+
+
+def group_table(
+    title: str, rows: list[tuple[str, Text]], simple_print: bool, width: int, caption: str | None = None
+) -> Table:
+    """A titled two-column table of one group. Values wrap so the table stays within the given width."""
+    table = Table(
+        title=title,
+        title_style="bold magenta",
+        caption=caption,
+        caption_style="dim",
+        box=box.SIMPLE if simple_print else box.ROUNDED,
+        show_header=False,
+    )
+    tag_width = max(len(name) for name, _ in rows)
+    table.add_column(style="cyan", no_wrap=True)
+    # Borders and padding take 7 characters
+    table.add_column(style="green", max_width=max(12, width - tag_width - 7))
+    for name, value in rows:
+        table.add_row(name, value)
+    return table
+
+
+def gddr_temperature_note(rows: list[tuple[str, int]]) -> str | None:
+    """A note that explains the GDDR temperature pairs, when the rows show them."""
+    return GDDR_TEMPERATURE_NOTE if any(tag_id in GDDR_TEMPERATURE_TAGS for _, tag_id in rows) else None
+
+
+def render_grouped(
+    devices: list[Device], tags: list[tuple[str, int]], values: dict[int, TagValues], show_all: bool, simple_print: bool
+) -> RenderableType:
+    columns = max(1, console.width // GROUP_TABLE_WIDTH)
+    table_width = console.width // columns - 1
+    renderables: list[RenderableType] = []
+    for device in devices:
+        device_values = values[device.id]
+        shown = [(name, tag_id) for name, tag_id in tags if show_all or is_shown(tag_id, device_values)]
+        tables = [
+            group_table(
+                group,
+                [(name, value_cell(device, tag_id, device_values)) for name, tag_id in rows],
+                simple_print,
+                table_width,
+                caption=gddr_temperature_note(rows),
+            )
+            for group, rows in group_tags(shown).items()
+        ]
+        renderables += [device_summary(device, device_values), Columns(tables, padding=(0, 1)), Text("")]
+    return Group(*renderables)
+
+
+def render_list(
+    devices: list[Device],
+    tags: list[tuple[str, int]],
+    values: dict[int, TagValues],
+    show_all: bool,
+    diff_only: bool,
+    simple_print: bool,
+) -> RenderableType:
+    rows = [(name, tag_id) for name, tag_id in tags if show_all or any(is_shown(tag_id, values[d.id]) for d in devices)]
+    if diff_only:
+        # Compare the style as well as the text: values that round to the same text can still fall on
+        # different sides of a limit, such as a temperature at the throttle limit.
+        def differs(tag_id: int) -> bool:
+            cells = [value_cell(d, tag_id, values[d.id]) for d in devices]
+            return len({(cell.plain, str(cell.style)) for cell in cells}) > 1
+
+        rows = [(name, tag_id) for name, tag_id in rows if tag_id not in DIFF_IGNORED_TAGS and differs(tag_id)]
+
+    # The header stays in simple mode, because it names the devices
+    table = Table(
+        title="Firmware telemetry",
+        title_style="bold magenta",
+        caption=gddr_temperature_note(rows),
+        caption_style="dim",
+        box=box.SIMPLE if simple_print else box.ROUNDED,
+    )
+    table.add_column("ID", style="cyan", no_wrap=True, justify="right")
+    table.add_column("Tag", style="cyan", no_wrap=True)
+    for device in devices:
+        table.add_column(f"Device {device.id}", style="green")
+    groups = group_tags(rows)
+    for index, (group, group_rows) in enumerate(groups.items()):
+        table.add_row("", Text(group, style="bold magenta"), *["" for _ in devices])
+        for name, tag_id in group_rows:
+            table.add_row(str(tag_id), name, *[value_cell(device, tag_id, values[device.id]) for device in devices])
+        if index < len(groups) - 1:
+            table.add_section()
+    if not rows:
+        table.add_row("", Text("no differences" if diff_only else "no tags", style="dim"), *["" for _ in devices])
+
+    summaries: list[RenderableType] = [device_summary(device, values[device.id]) for device in devices]
+    return Group(*summaries, table)
+
+
+def run(cmd_text: str, context: Context, ui_state: UIState):
+    dopt = tt_docopt(command_metadata, cmd_text)
+    try:
+        tags = parse_tags(dopt.args["--tag"])
+    except TTException as e:
+        util.ERROR(str(e))
+        return None
+    # Tags named with --tag are always shown
+    show_all = dopt.args["--all"] or bool(dopt.args["--tag"] and dopt.args["--tag"] != "all")
+    diff_only = dopt.args["--diff"]
+    list_view = dopt.args["--list"] or diff_only
+    simple_print = dopt.args["--simple"]
+
+    interval: float | None = None
+    if dopt.args["--watch"] is not None:
+        try:
+            interval = float(dopt.args["--watch"])
+        except ValueError:
+            interval = 0
+        if interval <= 0:
+            util.ERROR(f"Invalid --watch interval '{dopt.args['--watch']}'. Give a number of seconds above 0.")
+            return None
+
+    devices = list(dopt.for_each(CommonCommandOptions.Device, context, ui_state))
+    for device in devices:
+        if not is_supported(device, ui_state.current_location):
+            util.ERROR(
+                f"Firmware telemetry is not supported on device {device.id}. "
+                f"It needs a Wormhole or Blackhole device with firmware 18.4 or newer."
+            )
+            return None
+    if diff_only and len(devices) < 2:
+        util.ERROR("--diff compares devices. Select more than one, for example with -d all.")
+        return None
+
+    tag_ids = [tag_id for _, tag_id in tags] + CONTEXT_TAGS
+
+    def render() -> RenderableType:
+        values = {device.id: read_values(device, tag_ids) for device in devices}
+        if list_view:
+            return render_list(devices, tags, values, show_all, diff_only, simple_print)
+        return render_grouped(devices, tags, values, show_all, simple_print)
+
+    if interval is None:
+        console.print(render())
+        return None
+
+    def render_watched() -> RenderableType:
+        footer = Text(f"Updated {time.strftime('%H:%M:%S')}, every {interval:g} s. Press Ctrl+C to stop.", style="dim")
+        return Group(render(), footer)
+
+    try:
+        with Live(render_watched(), console=console, auto_refresh=False) as live:
+            while True:
+                time.sleep(interval)
+                live.update(render_watched(), refresh=True)
+    except KeyboardInterrupt:
+        pass
+    console.print()
+    return None

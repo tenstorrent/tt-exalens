@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 import datetime
 import traceback
-from typing import Sequence
+from typing import Callable, Sequence, TypeVar
 import tt_umd
 from ttexalens import util
 from ttexalens.exceptions import TimeoutDeviceRegisterError
 from ttexalens.umd_api import UmdApi
+
+T = TypeVar("T")
 
 
 class UmdDevice:
@@ -478,39 +480,67 @@ class UmdDevice:
             self.__reinit_device_after_sigbus()
             return self.arc_msg(noc_id, msg_code, wait_for_done=wait_for_done, args=args, timeout=timeout)
 
-    def read_firmware_telemetry_entry(self, noc_id: tt_umd.NocId, telemetry_tag: int) -> int:
-        """Read firmware telemetry entry"""
-        self.__select_noc_id(noc_id)
-
-        def do_read(telemetry_tag: int) -> int:
-            firmware_telemetry_reader = self.__device.get_firmware_telemetry_reader()
-            if not firmware_telemetry_reader.is_entry_available(telemetry_tag):
-                raise RuntimeError(f"Telemetry tag {telemetry_tag} is not available on device {self.device_id}.")
-            return firmware_telemetry_reader.read_entry(telemetry_tag)
-
+    def __retry_after_eth_reconfiguration(
+        self, operation_name: str, operation: Callable[[], T], retry: Callable[[], T]
+    ) -> T:
+        """Retries a failed ARC read over another active ETH core on remote devices, and re-raises it otherwise.
+        Must be called from an `except` block: `operation` repeats the read, `retry` restarts the whole call after a reset.
+        """
+        # Switching the active ETH core only changes how remote (non-mmio) devices are reached.
+        if self.is_simulation or self._is_mmio_capable or not self._active_eth_coords_on_mmio_chip:
+            raise
         try:
-            return do_read(telemetry_tag)
+            if util.DEBUG_ENABLED:
+                util.DEBUG(f"{operation_name} failed, retrying via ETH reconfiguration:\n{traceback.format_exc()}")
+            self.__configure_working_active_eth()
+            return operation()
         except tt_umd.SigbusError:
             if util.DEBUG_ENABLED:
-                util.DEBUG("Reset detected during read_firmware_telemetry_entry, reinitializing device and retrying...")
+                util.DEBUG(f"Reset detected during {operation_name}, reinitializing device and retrying...")
             self.__reinit_device_after_sigbus()
-            return self.read_firmware_telemetry_entry(noc_id, telemetry_tag)
+            return retry()
+
+    def __with_firmware_telemetry_reader(
+        self,
+        noc_id: tt_umd.NocId,
+        operation_name: str,
+        operation: Callable[[tt_umd.FirmwareTelemetryReader], T],
+    ) -> T:
+        """Runs `operation` on the firmware telemetry reader, recovering from resets and remote ETH failures."""
+        self.__select_noc_id(noc_id)
+
+        def do_operation() -> T:
+            return operation(self.__device.get_firmware_telemetry_reader())
+
+        def retry() -> T:
+            return self.__with_firmware_telemetry_reader(noc_id, operation_name, operation)
+
+        try:
+            return do_operation()
+        except tt_umd.SigbusError:
+            if util.DEBUG_ENABLED:
+                util.DEBUG(f"Reset detected during {operation_name}, reinitializing device and retrying...")
+            self.__reinit_device_after_sigbus()
+            return retry()
+        except (tt_umd.error.DeviceTimeoutError, TimeoutDeviceRegisterError):
+            # A timeout usually means the PCIe link failed: don't touch the device again to recover
+            raise
         except Exception:
-            if not self._is_mmio_capable:
-                raise
-            try:
-                if util.DEBUG_ENABLED:
-                    util.DEBUG(f"Telemetry read failed, retrying via ETH reconfiguration:\n{traceback.format_exc()}")
-                # TODO: We should retry only if it was remote read error
-                self.__configure_working_active_eth()
-                return do_read(telemetry_tag)
-            except tt_umd.SigbusError:
-                if util.DEBUG_ENABLED:
-                    util.DEBUG(
-                        "Reset detected during read_firmware_telemetry_entry, reinitializing device and retrying..."
-                    )
-                self.__reinit_device_after_sigbus()
-                return self.read_firmware_telemetry_entry(noc_id, telemetry_tag)
+            return self.__retry_after_eth_reconfiguration(operation_name, do_operation, retry)
+
+    def is_firmware_telemetry_entry_available(self, noc_id: tt_umd.NocId, telemetry_tag: int) -> bool:
+        """Returns whether the device firmware publishes the given telemetry tag"""
+        return self.__with_firmware_telemetry_reader(
+            noc_id,
+            "is_firmware_telemetry_entry_available",
+            lambda reader: reader.is_entry_available(telemetry_tag),
+        )
+
+    def read_firmware_telemetry_entry(self, noc_id: tt_umd.NocId, telemetry_tag: int) -> int:
+        """Read firmware telemetry entry"""
+        return self.__with_firmware_telemetry_reader(
+            noc_id, "read_firmware_telemetry_entry", lambda reader: reader.read_entry(telemetry_tag)
+        )
 
     def get_firmware_version(self, noc_id: tt_umd.NocId) -> tt_umd.FirmwareBundleVersion:
         """Returns firmware version"""
@@ -527,22 +557,13 @@ class UmdDevice:
                 util.DEBUG("Reset detected during get_firmware_version, reinitializing device and retrying...")
             self.__reinit_device_after_sigbus()
             return self.get_firmware_version(noc_id)
+        except (tt_umd.error.DeviceTimeoutError, TimeoutDeviceRegisterError):
+            # A timeout usually means the PCIe link failed: don't touch the device again to recover
+            raise
         except Exception:
-            if not self._is_mmio_capable:
-                raise
-            try:
-                if util.DEBUG_ENABLED:
-                    util.DEBUG(
-                        f"Firmware version read failed, retrying via ETH reconfiguration:\n{traceback.format_exc()}"
-                    )
-                # TODO: We should retry only if it was remote read error
-                self.__configure_working_active_eth()
-                firmware_version = do_read()
-            except tt_umd.SigbusError:
-                if util.DEBUG_ENABLED:
-                    util.DEBUG("Reset detected during get_firmware_version, reinitializing device and retrying...")
-                self.__reinit_device_after_sigbus()
-                return self.get_firmware_version(noc_id)
+            firmware_version = self.__retry_after_eth_reconfiguration(
+                "get_firmware_version", do_read, lambda: self.get_firmware_version(noc_id)
+            )
         return firmware_version
 
     def get_remote_transfer_eth_core(self) -> tuple[int, int] | None:

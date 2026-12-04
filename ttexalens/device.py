@@ -413,8 +413,8 @@ class Device:
             noc_id = self.active_noc
         return self._umd_device.arc_msg(noc_id, msg_code, wait_for_done=wait_for_done, args=args, timeout=timeout)
 
-    def read_firmware_telemetry_entry(self, noc_id: NocId | None, telemetry_tag: int) -> int:
-        def noc_operation(noc_id: NocId) -> int:
+    def _with_firmware_telemetry_noc(self, noc_id: NocId | None, operation: Callable[[NocId], T]) -> T:
+        def noc_operation(noc_id: NocId) -> T:
             # TODO #1102: Firmware telemetry must be read over the NOC selected at initialization
             init_noc_id = self._context.init_noc_id
             if noc_id != init_noc_id:
@@ -423,11 +423,21 @@ class Device:
                     f"initialization. Using {init_noc_id} instead of {noc_id}."
                 )
                 noc_id = init_noc_id
-            return self._umd_device.read_firmware_telemetry_entry(noc_id, telemetry_tag)
+            return operation(noc_id)
 
         if noc_id is None:
             noc_id = self.active_noc
         return self._with_noc_failover(noc_operation, noc_id)
+
+    def is_firmware_telemetry_entry_available(self, noc_id: NocId | None, telemetry_tag: int) -> bool:
+        return self._with_firmware_telemetry_noc(
+            noc_id, lambda noc_id: self._umd_device.is_firmware_telemetry_entry_available(noc_id, telemetry_tag)
+        )
+
+    def read_firmware_telemetry_entry(self, noc_id: NocId | None, telemetry_tag: int) -> int:
+        return self._with_firmware_telemetry_noc(
+            noc_id, lambda noc_id: self._umd_device.read_firmware_telemetry_entry(noc_id, telemetry_tag)
+        )
 
     def get_remote_transfer_eth_core(self) -> tuple[int, int] | None:
         return self._umd_device.get_remote_transfer_eth_core()
