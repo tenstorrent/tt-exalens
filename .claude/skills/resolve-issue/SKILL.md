@@ -117,8 +117,8 @@ After the approval: with the verdict `plan-only`, go to stage 4 and write the sh
 The order is fixed: implementation, one review, the comments addressed once. There is no second review unless the developer asks for one.
 
 1. **Implementation.** Start the implementer. Then run `.claude/pipeline/run build <case>` in the background and wait for it: after a change in `ttexalens/cpp/` or `riscv-src/` it rebuilds the checkout, which can take many minutes. Then run `.claude/pipeline/run gates <case>` and `.claude/pipeline/run scope-check <case>`. If either fails, run `.claude/pipeline/run count <case> fixes` and start the implementer again: it reads the gates log, which names the build log. Put a scope-check failure into a feedback file first. In auto mode, once `count` reports the cap, go on to the next `advance`: the script records what still fails for the report.
-2. **Review.** `.claude/pipeline/run advance <case> reviewing`, then start the reviewer with `--mode diff`. Carry its questions once.
-3. **Addressing the comments.** Route the findings in the review file, each once:
+2. **Review.** `.claude/pipeline/run advance <case> reviewing`, then start the reviewer with `--mode diff` and, at the same time, the outside reviewer (`.claude/pipeline/run spawn <case> outside-reviewer`), which sees only the issue and the diff and asks nothing. Carry the reviewer's questions once. Leaving the review round needs both reviews.
+3. **Addressing the comments.** Route the findings of both review files, each once:
 
    | Finding | What you do |
    |---|---|
@@ -130,7 +130,7 @@ The order is fixed: implementation, one review, the comments addressed once. The
    With both test and code findings, the test writer goes first. The roles answer each finding in `tests.md` or `impl-report.md`: fixed, or not changed and why.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
 5. **tt-metal's triage tests.** When `hw-test` says the branch changes code tt-metal uses, run `.claude/pipeline/run triage <case>` in the background after it passes, and wait for it (see "tt-metal's triage tests"). Failing triage tests go back to the implementer as in step 4, then `hw-test` and `triage` again.
-6. Go to stage 4. Do not start the reviewer again: `advance <case> reviewing` refuses a second round.
+6. Go to stage 4. Do not start either reviewer again: `advance <case> reviewing` refuses a second round.
 
 **A disputed test.** If the implementer returns `blocked` because it believes a test is wrong: in guided mode show the developer its justification next to the plan's test spec, and write their ruling verbatim into a feedback file. If the test is wrong: `advance <case> testing` and the test writer. If it stands: the implementer again. In auto mode the test stands: see "Auto mode: no stops".
 
@@ -169,7 +169,7 @@ The case keeps the latest result of each target with the commit it tested, so af
 
 ### Gate B: the result is approved
 
-**Guided.** Show a link to `report.md`, its hash from `.claude/pipeline/run hash <case> result`, the outcome in three lines, a link to `decisions.md`, the `**Hardware:**` line, the `**Triage:**` line when there is one, the review findings that are still open, the "Not verified" list, and where the work is:
+**Guided.** Show a link to `report.md`, its hash from `.claude/pipeline/run hash <case> result`, the outcome in three lines, a link to `decisions.md`, the `**Hardware:**` line, the `**Triage:**` line when there is one, the outside reviewer's "Would approve" line, the review findings that are still open, the "Not verified" list, and where the work is:
 
 - the branch, from `status`. It is a local branch in the developer's repository, and it holds only code. If `status` says the copy was not updated, give the `git fetch` line it prints.
 - `pr-description.md` in the case directory: its first line is the pull request title and the rest is the body.
@@ -262,7 +262,7 @@ Both documents are for people, so they are short. `advance report_ready` and `pr
     **Not verified:** everything that did not run, such as a target that could not be tested or app docs regeneration.
 
     ## Review
-    Each finding of the review round in one line: fixed, not changed and why, or still open.
+    The outside reviewer's "Would approve" line. Then each finding of both reviews in one line: fixed, not changed and why, or still open.
 
     ## Concerns
     Optional. Deviations from the plan and follow-ups, from impl-report.md.
@@ -289,6 +289,7 @@ For a `plan-only` case write only Outcome: what the design proposes, what was no
 
 - 2026-12-09: a case is rejected at triage only after the triager's round of questions; the script refuses a rejection without one, once.
 - 2026-12-09: a branch that changes code tt-metal uses runs tt-metal's triage tests with `triage` after `hw-test`; its `**Triage:**` line goes into the report and the pull request.
+- 2026-12-09: the outside reviewer, which sees only the issue and the diff, reviews next to the diff review; its findings are routed with the diff review's, and Gate B shows whether it would approve.
 - 2026-12-09: triage tests that cannot run for a setup reason are only noted in the `**Triage:**` line; the case goes on in both modes. A hang that leaves the board down still goes to the implementer. Gate B shows the `**Triage:**` line.
 - 2026-12-09: after the critique the planner is continued for respond-or-justify findings too, which in auto mode reached nobody.
 - 2026-12-09: a triage round is counted only after the triager returns `needs-facts`; counting it before the triager started made its prompt say "1 of 1", and it asked nothing.

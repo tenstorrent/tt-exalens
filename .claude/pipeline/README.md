@@ -44,7 +44,7 @@ The pull request always has the same structure: `Closes #<issue>`; Decisions, ea
 
 ## Review
 
-There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer and the implementer. The report lists each finding as fixed, not changed and why, or still open. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
+There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer and the implementer. The round has two reviews: the reviewer checks the diff against the design and the plan, and the outside reviewer sees only the issue and the diff, as a maintainer does, so a premise the plan got wrong does not pass both (`outside_review` in `config.json` turns it off). The report lists each finding as fixed, not changed and why, or still open. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
 
 ## Hardware runs
 
@@ -101,6 +101,7 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 | Investigator | `.claude/agents/investigator.md` | subagent | `sonnet` | read, search, read-only git, Glean |
 | Planner | `.claude/agents/planner.md` | subagent | `fable` | read, write `design.md` and `plan.md` |
 | Reviewer | `.claude/agents/reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read, write its review |
+| Outside reviewer | `.claude/agents/outside-reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read the issue, the diff and the code, write its review |
 | Test writer | `.claude/agents/test-writer.md` | subagent | `opus` | read, search, edit `test/`, run checks |
 | Implementer | `.claude/agents/implementer.md`, on top of `AGENTS.md` | subagent | `opus` | read, search, edit outside `test/`, run checks |
 | Papa | `.claude/agents/papa.md` | subagent | your session's | read, search, write proposals; `papa-apply` applies them |

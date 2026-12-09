@@ -53,7 +53,7 @@ CONTEXT: dict[str, Any] = CONFIG["context"]
 
 Status = dict[str, Any]
 
-ROLES = ("investigator", "planner", "reviewer", "test-writer", "implementer", "triager", "papa")
+ROLES = ("investigator", "planner", "reviewer", "outside-reviewer", "test-writer", "implementer", "triager", "papa")
 ROUNDS = (
     "triage",
     "shaper_questions",
@@ -148,7 +148,8 @@ NEXT = {
     "testing": "spawn test-writer; then advance implementing",
     "implementing": "spawn implementer; then gates and scope-check; then advance reviewing if the review round "
     "is still open, otherwise hw-test, write report.md and pr-text.md, run pr, advance report_ready",
-    "reviewing": "spawn reviewer --mode diff; its comments are addressed once (test writer, implementer), "
+    "reviewing": "spawn reviewer --mode diff and, at the same time, outside-reviewer; their comments are addressed once "
+    "(test writer, implementer), "
     "then hw-test, report.md, pr-text.md, pr, advance report_ready. No second round unless the developer asks",
     "report_ready": "Gate B: show report.md and its hash; on approval approve result <hash>. "
     "Another review only when the developer asks: advance reviewing --again",
@@ -171,7 +172,8 @@ AUTO_NEXT = {
     "testing": "start the test writer, then advance implementing",
     "implementing": "start the implementer, then gates and scope-check; then advance reviewing, or after the review "
     "round run hw-test (in the background), write report.md and pr-text.md, run pr and advance report_ready",
-    "reviewing": "start the reviewer --mode diff, or route its findings once; then hw-test (in the background), "
+    "reviewing": "start the reviewer --mode diff and the outside reviewer together, or route their findings once; then "
+    "hw-test (in the background), "
     "report.md, pr-text.md, pr, advance report_ready",
     "report_ready": "hash result, then approve result <hash> --by auto",
     "triage": "start the triager and carry its questions once; then take-issue (feature or bug-confirmed) or "
@@ -1491,11 +1493,34 @@ def cmd_approve(args: argparse.Namespace) -> None:
     )
 
 
+def outside_review_missing(case_id: str) -> str | None:
+    """The outside review of the current review round, if it has not been written yet."""
+    if not CONFIG.get("outside_review", True):
+        return None
+    case, started = case_dir(case_id), 0.0
+    for line in (case / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "advance" and entry.get("target") == "reviewing":
+            started = datetime.datetime.fromisoformat(entry["time"]).timestamp()
+    written = [
+        path
+        for path in map(Path, existing(case, "review/*-outside.md"))
+        if path.stat().st_size > 0 and path.stat().st_mtime >= started
+    ]
+    if written:
+        return None
+    return f"the outside review of this round has not run: {RUN} spawn {case_id} outside-reviewer"
+
+
 def enter(status: Status, target: str, args: argparse.Namespace) -> None:
     case_id, current = status["id"], status["state"]
     case, checkout = case_dir(case_id), checkout_dir(case_id)
     if target in ("testing", "implementing", "reviewing") and not approval_valid(status, "plan"):
         die("the design and the plan are not approved in their current version (Gate A)")
+    if current == "reviewing" and target in ("testing", "implementing", "report_ready"):
+        unreviewed = outside_review_missing(case_id)
+        if unreviewed:
+            die(unreviewed)
     if target == "triage":
         if current == "shaping" and not status.get("source"):
             die(f"triage is for an existing issue: {RUN} fetch-issue {case_id} <link> first")
@@ -3737,7 +3762,7 @@ def finish_texts(status: Status, reason: str, changed: list[str]) -> tuple[str, 
         if hardware.get("iteration") == status["iteration"]
         else "**Not verified:** hardware and simulator tests."
     )
-    reviews = existing(case, "review/*-diff.md")
+    reviews = existing(case, "review/*-diff.md", "review/*-outside.md")
     report = [
         f"# Report: {title}",
         "",
@@ -3919,6 +3944,13 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
             return f"reviewer modes and states: {REVIEW_MODES}; the case is in {state}"
         if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
             return "--after names the unfinished review file that this review continues"
+    elif role == "outside-reviewer":
+        if not CONFIG.get("outside_review", True):
+            return "the outside review is off: outside_review in .claude/pipeline/config.json"
+        if state != "reviewing":
+            return f"the outside reviewer works only in state reviewing; the case is in {state}"
+        if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
+            return "--after names the unfinished review file that this review continues"
     elif role in WRITER_STATES:
         if state != WRITER_STATES[role]:
             return f"the {role} works only in state {WRITER_STATES[role]}; the case is in {state}"
@@ -4029,7 +4061,7 @@ def cmd_spawn(args: argparse.Namespace) -> None:
     if spawned >= budget:
         if not auto(status):
             die(f"budget reached: {spawned} agent calls. Stop and ask the developer (caps.agent_calls in the config).")
-        if role in ("investigator", "reviewer"):
+        if role in ("investigator", "reviewer", "outside-reviewer"):
             die(
                 f"auto mode: the agent budget ({budget}) is used, so no more investigators or reviewers. The role that "
                 f"asked decides with what it has; once the change is built, {RUN} finish {args.case} ends the case."
@@ -4091,7 +4123,7 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             f"Investigation rounds used: {status['rounds']['investigation']} of {CONFIG['caps']['investigation']}",
         ]
         reads = existing(case, "issue.md", "issue.notes.md", "triage.md") + findings_index(case)
-        reads += existing(case, "feedback/*.md", "review/*-plan.md", "review/*-diff.md", "ci/*")
+        reads += existing(case, "feedback/*.md", "review/*-plan.md", "review/*-diff.md", "review/*-outside.md", "ci/*")
         reads += existing(case, "design.md", "plan.md", "tests.md", "impl-report.md")
         output = f"{case / 'design.md'} and {case / 'plan.md'}"
     elif role == "triager":
@@ -4123,6 +4155,14 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             reads += findings_index(case)
         if args.after:
             lines.append(f"Continue this unfinished review, and do not repeat what it already covers: {args.after}")
+    elif role == "outside-reviewer":
+        target = numbered(case / "review", "outside.md")
+        target.touch()
+        output = str(target)
+        lines += [repository]
+        reads = [str(write_diff(args.case))] + existing(case, "issue.md")
+        if args.after:
+            lines.append(f"Continue this unfinished review, and do not repeat what it already covers: {args.after}")
     else:
         report = case / ("tests.md" if role == "test-writer" else "impl-report.md")
         output = str(report)
@@ -4135,8 +4175,8 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             hardware = status.get("hardware") or {}
             if hardware.get("iteration") == status["iteration"]:
                 reads += [str(result["excerpt"]) for result in hardware["targets"].values() if result.get("excerpt")]
-        reviews = existing(case, "review/*-diff.md")
-        reads += reviews[-1:] + existing(case, "feedback/*.md")
+        reviews = existing(case, "review/*-diff.md")[-1:] + existing(case, "review/*-outside.md")[-1:]
+        reads += reviews + existing(case, "feedback/*.md")
         if report.is_file():
             reads.append(str(report))
             lines.append(f"{report.name} exists: earlier work on this case. Continue from it and keep it up to date.")
@@ -4672,6 +4712,10 @@ def guard_write(role: str, path: Path) -> str | None:
         return None if kind == "case" and name.startswith("findings/") else "the investigator writes only findings/*.md"
     if role == "reviewer":
         return None if kind == "case" and name.startswith("review/") else "the reviewer writes only review/*.md"
+    if role == "outside-reviewer":
+        if kind == "case" and re.fullmatch(r"review/\d+-outside\.md", name):
+            return None
+        return "the outside reviewer writes only its review/<n>-outside.md file"
     if role == "triager":
         if kind != "case" or name != "triage.md":
             return "the triager writes only triage.md in the case directory"
@@ -4828,6 +4872,22 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
     print(json.dumps({"decision": "block", "reason": reason}))
 
 
+OUTSIDE_VISIBLE = re.compile(r"issue\.md|review/\d+-outside\.md|review/\d+-diff\.patch")
+
+
+def guard_outside(role: str, path: Path) -> str | None:
+    """The outside reviewer sees what a maintainer sees: the issue, the diff and the code, nothing the roles wrote."""
+    if role != "outside-reviewer" or not inside(path, HOME):
+        return None
+    located = case_of(path)
+    if located and (located[0] == "checkout" or OUTSIDE_VISIBLE.fullmatch(located[2].as_posix())):
+        return None
+    return (
+        "the outside reviewer sees only what a maintainer sees: issue.md, the diff file and its own review file in the "
+        "case directory, and the code in the case checkout"
+    )
+
+
 def guard_read(role: str, path: Path) -> str | None:
     if not inside(path, REPO) or inside(path, HOME):
         return None
@@ -4933,6 +4993,7 @@ def cmd_guard(args: argparse.Namespace) -> None:
         if not target and tool == "Glob" and pattern.startswith("/"):
             target = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
         reason = foreign_case(args.role, own, Path(target or REPO)) or guard_read(args.role, Path(target or REPO))
+        reason = reason or guard_outside(args.role, Path(target or REPO))
         reason = reason or (read_reason(tool_input) if tool == "Read" else None)
     if reason:
         print(f"Blocked by the issue pipeline: {reason}", file=sys.stderr)

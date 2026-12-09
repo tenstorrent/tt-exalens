@@ -13,6 +13,7 @@
   "pr": {"remote": "origin", "base": "main", "repo": "", "draft": true},
   "mirror_branch": true,
   "auto_stop_limit": 6,
+  "outside_review": true,
   "pr_footer": "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
   "caps": {
     "triage": 1,
@@ -72,6 +73,7 @@
       "triager": 40,
       "planner": 80,
       "reviewer": 80,
+      "outside-reviewer": 60,
       "test-writer": 200,
       "implementer": 250,
       "papa": 100
