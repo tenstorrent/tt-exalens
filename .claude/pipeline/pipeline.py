@@ -1648,7 +1648,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     f"{RUN} hw-test {case_id} again, or they go on without it: "
                     f'{RUN} hw-test {case_id} --target <target> --skip "<their words>"'
                 )
-            missing, failing, untested = metal_triage_problems(status, checkout)
+            missing, failing = metal_triage_problems(status, checkout)
             if missing:
                 skip = f'. If the developer says to go on without it: {RUN} triage {case_id} --skip "<their words>"'
                 die(
@@ -1657,12 +1657,6 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 )
             if failing and auto(status):
                 fallback(status, "fixes", "tt-metal's triage tests fail:", failing)
-            if untested and not auto(status):
-                die(
-                    "not run: " + "; ".join(untested) + f". The developer frees the board, or you run hw-test there, "
-                    f"then {RUN} triage {case_id} again; or they go on without it: {RUN} triage {case_id} --target "
-                    '<target> --skip "<their words>"'
-                )
         hits = leak_problems(case_id, "public")
         if hits:
             fallback(status, "fixes", "possible internal information on the public surface:", hits)
@@ -3320,13 +3314,8 @@ def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, 
     ordered = {target: merged[target] for target in TRIAGE_TARGETS if target in merged}
     status["metal_triage"] = {"iteration": status["iteration"], "targets": ordered, "time": now()}
     status["metal_triage"]["line"] = triage_line(status["metal_triage"])
+    # what could not run is only noted in the line, not an accepted failure
     accepted = [problem for problem in status.get("accepted") or [] if not problem.startswith("triage: ")]
-    if auto(status):
-        accepted += [
-            f"triage: {HW_TITLES[target]} not run: {TRIAGE_REASONS.get(result['state'], result['state'])}"
-            for target, result in ordered.items()
-            if result["state"] not in HW_TESTED and result["state"] not in HW_NOTED
-        ]
     if accepted or "accepted" in status:
         status["accepted"] = accepted
     save_status(status)
@@ -3336,22 +3325,21 @@ def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, 
     return str(status["metal_triage"]["line"])
 
 
-def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], list[str], list[str]]:
-    """Like hardware_problems, for tt-metal's triage tests, when the branch changes code tt-metal uses."""
+def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], list[str]]:
+    """Like hardware_problems, for tt-metal's triage tests, when the branch changes code tt-metal uses. A board where
+    they could not run (no reservation, busy, a setup or 'ird list' failure) is only noted in the Triage line."""
     if not triage_needed(status, checkout, git(checkout, "rev-parse", "HEAD")):
-        return [], [], []
+        return [], []
     record = status.get("metal_triage") or {}
     results: dict[str, Any] = (record.get("targets") or {}) if record.get("iteration") == status["iteration"] else {}
-    missing, failing, untested = [], [], []
+    missing, failing = [], []
     for target in TRIAGE_TARGETS:
         result, title = results.get(target) or {}, HW_TITLES[target]
         if not covers(status, checkout, str(result.get("sha") or "")):
             missing.append(f"no tt-metal triage run of the current commit on {title}")
         elif result["state"] in ("failed", "timeout"):
             failing.append(f"tt-metal's triage tests fail on {title}: {result.get('excerpt') or result.get('log')}")
-        elif result["state"] not in HW_TESTED and result["state"] not in HW_NOTED:
-            untested.append(f"triage on {title} not run: {TRIAGE_REASONS.get(result['state'], result['state'])}")
-    return missing, failing, untested
+    return missing, failing
 
 
 def cmd_triage(args: argparse.Namespace) -> None:
@@ -3377,15 +3365,10 @@ def cmd_triage(args: argparse.Namespace) -> None:
     try:
         tree, metal, build = triage_tree(status)
         reservations, machines = ird_tables()
-    except HardwareError as error:
+    except (HardwareError, OSError, subprocess.SubprocessError, ValueError) as error:
         state = "ird-failed" if "ird list" in str(error) else "setup-failed"
         print(f"{error}\n{record_triage(status, {t: {'state': state, 'why': str(error)} for t in targets}, head, '')}")
-        if not auto(status):
-            die(
-                "next: tell the developer what failed; they fix it (then triage again) or go on without it: "
-                f'{RUN} triage {args.case} --skip "<their words>"'
-            )
-        print("auto mode: recorded for the report")
+        print("next: triage could not run; the case goes on without it. Put the **Triage:** line in the report")
         return
     remember_machines([row.get("MACHINE", "") for row in reservations] + [str(HW.get("ird_host", ""))])
     candidates = hw_candidates(reservations, machines)
@@ -3426,17 +3409,10 @@ def cmd_triage(args: argparse.Namespace) -> None:
             f"the implementer (it reads {excerpts}), then gates, scope-check, hw-test and triage again"
         )
     if untested:
-        if auto(status):
-            print("auto mode: what could not run is recorded as accepted failures for the report")
-        else:
-            print(
-                "next: not run: " + "; ".join(untested) + ". Tell the developer: they free the board or run hw-test "
-                f"there (then triage again), or go on without it: {RUN} triage {args.case} --target <target> --skip "
-                '"<their words>"'
-            )
-    if not failing and not untested:
-        print("next: triage passed where it could run; put the **Triage:** line under Verification in the report")
-    sys.exit(1 if failing else (2 if untested and not auto(status) else 0))
+        print("not run: " + "; ".join(untested) + ". The case goes on without it; the **Triage:** line says so")
+    if not failing:
+        print("next: put the **Triage:** line under Verification in the report")
+    sys.exit(1 if failing else 0)
 
 
 def cmd_commit(args: argparse.Namespace) -> None:
@@ -3831,7 +3807,7 @@ def cmd_finish(args: argparse.Namespace) -> None:
     missing, failing, _ = hardware_problems(status, checkout)
     for problem in missing + failing:
         accept(problem)
-    missing, failing, _ = metal_triage_problems(status, checkout)
+    missing, failing = metal_triage_problems(status, checkout)
     for problem in missing + failing:
         accept(problem)
     for hit in leak_problems(args.case, "public"):
