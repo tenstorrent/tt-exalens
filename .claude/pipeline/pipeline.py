@@ -3005,7 +3005,6 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- tt-metal triage tests
 
 TRIAGE: dict[str, Any] = HW.get("triage") or {}
-TRIAGE_HOME = HOME / "triage"
 TRIAGE_TARGETS = ("wormhole", "blackhole")
 TRIAGE_ARCHS = {"wormhole": "wormhole_b0", "blackhole": "blackhole"}
 TRIAGE_SUITES = {"merge-gate": "merge gate", "hang-report": "hang report"}
@@ -3037,9 +3036,9 @@ if [ -n "@SEND@" ]; then
   [ -x python_env/bin/python ] || { tail -20 "$T/create_venv.log"; say "fail: create_venv"; exit 70; }
   uv pip install -q --python python_env/bin/python -r .pipeline-requirements.txt ||
     { say "fail: tt-metal's Python requirements"; exit 70; }
-  echo @METAL@ > .pipeline-sha
+  echo @BUILD@ > .pipeline-sha
 fi
-cd "$M" && [ "$(cat .pipeline-sha 2>/dev/null)" = @METAL@ ] || { say "fail: no tt-metal @METAL@ here"; exit 70; }
+cd "$M" && [ "$(cat .pipeline-sha 2>/dev/null)" = @BUILD@ ] || { say "fail: no tt-metal build @BUILD@ here"; exit 70; }
 P="$M/python_env/bin/python"; U=""
 if [ -n "@UMD@" ]; then
   U="$T/umd-@UMD@"
@@ -3080,6 +3079,7 @@ class TriageRun:
 
     sha: str
     metal: str
+    build: str
     tree: Path
     umd: str
     directory: Path
@@ -3099,17 +3099,24 @@ def triage_needed(status: Status, checkout: Path, head: str) -> bool:
     return any(pattern.match(name) for name in changed)
 
 
-def triage_tree(status: Status) -> tuple[Path, str]:
-    """tt-metal built with its tests on this host. A build younger than reuse_days is reused, whatever its commit;
-    otherwise the case's tt-metal commit is built in its place (about 10 minutes)."""
-    TRIAGE_HOME.mkdir(parents=True, exist_ok=True)
-    tree, stamp = TRIAGE_HOME / "tt-metal", TRIAGE_HOME / "tt-metal.json"
-    with (TRIAGE_HOME / "lock").open("w") as lock:
+def triage_home() -> Path:
+    """Where tt-metal is built here and kept on the boards: the same path in both places, because tt-metal's
+    binaries record the absolute path of their libraries."""
+    return Path(str(HW.get("remote_root", "/localdev/{user}/issue-pipeline")).format(user=user_name())) / "triage"
+
+
+def triage_tree(status: Status) -> tuple[Path, str, str]:
+    """tt-metal built with its tests on this host: its tree, commit and build id. A build younger than reuse_days
+    is reused, whatever its commit; otherwise the case's tt-metal commit is built in its place (about 10 minutes)."""
+    home = triage_home()
+    home.mkdir(parents=True, exist_ok=True)
+    tree, stamp = home / "tt-metal", home / "tt-metal.json"
+    with (home / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         info = json.loads(stamp.read_text()) if stamp.is_file() else {}
         fresh = time.time() - float(info.get("built", 0)) <= float(TRIAGE.get("reuse_days", 7)) * 86400
-        if info.get("sha") and fresh and (tree / ".pipeline-requirements.txt").is_file():
-            return tree, str(info["sha"])
+        if info.get("sha") and info.get("build") and fresh and (tree / ".pipeline-requirements.txt").is_file():
+            return tree, str(info["sha"]), str(info["build"])
         pin = tt_metal_pin(status)
         sha = str(pin.get("sha") or "")
         if not sha:
@@ -3130,7 +3137,7 @@ def triage_tree(status: Status) -> tuple[Path, str]:
                 "ls build/tools/tests/triage/hang_apps/*/triage_hang_app_* > /dev/null",
             ]
         )
-        log = TRIAGE_HOME / "build.log"
+        log = home / "build.log"
         print(f"triage: building tt-metal {sha[:9]} with its tests in {tree} (about 10 minutes)", flush=True)
         try:
             with log.open("w") as out:
@@ -3148,8 +3155,10 @@ def triage_tree(status: Status) -> tuple[Path, str]:
         # create_venv.sh cannot install ttnn in editable mode without .git, so its dependencies are installed instead
         requirements = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
         (tree / ".pipeline-requirements.txt").write_text("".join(f"{line}\n" for line in requirements))
-        stamp.write_text(json.dumps({"sha": sha, "built": time.time()}))
-        return tree, sha
+        built = time.time()
+        build = f"{sha[:12]}-{int(built)}"
+        stamp.write_text(json.dumps({"sha": sha, "built": built, "build": build}))
+        return tree, sha, build
 
 
 def judge_triage(log: Path, code: int) -> dict[str, Any]:
@@ -3210,11 +3219,12 @@ def triage_board(target: str, candidates: list[dict[str, str]], run: TriageRun, 
             tried.append(f"{machine}: {facts['why']}")
             first = first or str(facts["state"])
             continue
-        send = facts.get("metal") != run.metal
+        send = facts.get("metal") != run.build
         values = {
             "ROOT": shlex.quote(root),
             "SHA": run.sha,
             "METAL": run.metal,
+            "BUILD": run.build,
             "SEND": "1" if send else "",
             "ARCH": TRIAGE_ARCHS[target],
             "UMD": run.umd,
@@ -3341,7 +3351,7 @@ def cmd_triage(args: argparse.Namespace) -> None:
         )
         return
     try:
-        tree, metal = triage_tree(status)
+        tree, metal, build = triage_tree(status)
         reservations, machines = ird_tables()
     except HardwareError as error:
         state = "ird-failed" if "ird list" in str(error) else "setup-failed"
@@ -3361,7 +3371,7 @@ def cmd_triage(args: argparse.Namespace) -> None:
     directory = case / "hardware"
     directory.mkdir(parents=True, exist_ok=True)
     used = [int(match.group(1)) for path in directory.iterdir() if (match := re.match(r"(\d+)-", path.name))]
-    run = TriageRun(head, metal, tree, pins[0] if pins else "", directory, max(used, default=0) + 1)
+    run = TriageRun(head, metal, build, tree, pins[0] if pins else "", directory, max(used, default=0) + 1)
     hardware = (status.get("hardware") or {}).get("targets") or {}
     print(f"triage run {run.number:02d} of {head[:9]} with tt-metal {metal[:9]}: {', '.join(targets)}", flush=True)
 
