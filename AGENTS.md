@@ -54,7 +54,7 @@ Read the matching hand-written doc before changing or reviewing code in that are
 
 - The public surface is `__all__` in `ttexalens/__init__.py`. To add a public function, put it in `tt_exalens_lib.py` with `@trace_api`, give it a typed signature and a docstring in the generator's format (see "Generated documentation"), and export it in `__init__.py`.
 - Follow the existing signature shape: `location: str | OnChipCoordinate`, `device_id`, `context: Context | None`, then the optional `noc_id` and `safe_mode`. Resolve them with the helpers in `ttexalens/_lib_helpers.py`: `convert_coordinate`, `validate_addr` and `check_noc_id`.
-- tt-metal's `tools/triage` imports much more than `__all__`, including `context`, `coordinate`, `device`, `umd_device`, `hardware.risc_debug`, `elf`, `memory_access` and `gdb`. Search tt-metal for usages before renaming anything or changing a signature in those modules.
+- tt-metal uses much more than `__all__`, in `tools/triage`, the tt-llk tests and its C++ build, so search all of tt-metal for usages before renaming anything, changing a signature, or changing what a function returns or raises for some input, anywhere in `ttexalens/` except `cli_commands/`.
 
 ## CLI commands
 
