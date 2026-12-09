@@ -5,6 +5,7 @@
 
 Run it through the launcher: .claude/pipeline/run <command> ...
 """
+
 from __future__ import annotations
 
 import argparse
@@ -30,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -43,6 +45,8 @@ CASES = HOME / "cases"
 CHECKOUTS = HOME / "checkouts"
 PROPOSALS = HOME / "proposals"
 BUDGET = HOME / "budget"
+TT_METAL = HOME / "tt-metal.git"
+TT_METAL_URL = "https://github.com/tenstorrent/tt-metal.git"
 RUN = ".claude/pipeline/run"
 LIMITS: dict[str, int] = CONFIG["limits"]
 CONTEXT: dict[str, Any] = CONFIG["context"]
@@ -197,6 +201,26 @@ LOAD_CHECK = (
     "print(*loader.errors, sep='\\n')\n"
     "sys.exit(1 if loader.errors else 0)\n"
 )
+LOAD_COUNTS = (
+    "import sys, unittest\n"
+    "def generated(module, base, method=''):\n"
+    "    found = vars(sys.modules[module]) if module in sys.modules else {}\n"
+    "    return [f'{module}.{key}' + (f'.{method}' if method else '') for key, value in sorted(found.items())\n"
+    "            if key.startswith(base + '_') and isinstance(value, type) and issubclass(value, unittest.TestCase)\n"
+    "            and (not method or hasattr(value, method))]\n"
+    "for name in sys.argv[1:]:\n"
+    "    loader = unittest.TestLoader()\n"
+    "    try:\n"
+    "        count = loader.loadTestsFromName(name).countTestCases()\n"
+    "    except Exception:\n"
+    "        count = -1\n"
+    "    module, _, last = name.rpartition('.')\n"
+    "    owner, _, base = module.rpartition('.')\n"
+    "    ok = count > 0 and not loader.errors\n"
+    "    runs = [] if ok else generated(module, last) if count == 0 else generated(owner, base, last)\n"
+    "    state = 'ok' if ok else 'expanded' if runs else 'empty' if count == 0 else 'error'\n"
+    "    print(name, state, ' '.join(runs), sep='\\t')\n"
+)
 DENIED_PROGRAMS = {
     "gh": "agents never talk to GitHub",
     "curl": "agents have no network access",
@@ -213,7 +237,7 @@ DENIED_PROGRAMS = {
     "ird": "agents never touch reservations; ask the orchestrator for a hardware run in your final block",
 }
 # the pipeline commands a writing role may run; every other one is the orchestrator's
-AGENT_COMMANDS = ("test", "commit", "gates", "env-check", "scope-check", "status")
+AGENT_COMMANDS = ("test", "commit", "gates", "env-check", "scope-check", "status", "lib-docs", "build")
 READONLY_GIT = {
     "blame",
     "cat-file",
@@ -263,6 +287,58 @@ def inside(path: Path, root: Path) -> bool:
 def ensure_home() -> None:
     for directory in (CASES, CHECKOUTS, PROPOSALS):
         directory.mkdir(parents=True, exist_ok=True)
+
+
+def pin_tt_metal(case_id: str) -> dict[str, str]:
+    """Fetch tt-metal's main into the pipeline's own copy and pin that commit for the case.
+
+    The copy is bare and shallow: the latest commit only, without history or a working tree. Every investigator
+    of the case reads the pinned commit, and refs/cases/<case> keeps it when a later case fetches a newer main.
+    Nothing here stops a case: on failure the case uses the last copy, or goes without tt-metal."""
+
+    def tt_git(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return run_cmd(["git", "-C", str(TT_METAL), *args], HOME, check=False, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+    if not (TT_METAL / "HEAD").exists():
+        print(f"pipeline: downloading tt-metal main into {TT_METAL}, once (about 250 MB)", file=sys.stderr)
+        run_cmd(["git", "init", "--quiet", "--bare", "--initial-branch=main", str(TT_METAL)], HOME, check=False)
+    fetch = tt_git(
+        "fetch", "--quiet", "--depth", "1", "--no-tags", TT_METAL_URL, "+refs/heads/main:refs/heads/main", timeout=600
+    )
+    if fetch is None:
+        error = "timed out"
+    elif fetch.returncode:
+        error = ((fetch.stderr or fetch.stdout).strip().splitlines() or [f"git exited with {fetch.returncode}"])[-1]
+    else:
+        error = ""
+    head = tt_git("rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}")
+    sha = head.stdout.strip() if head and head.returncode == 0 else ""
+    if not sha:
+        return {"error": f"could not fetch {TT_METAL_URL}: {error or 'no main branch'}"}
+    tt_git("update-ref", f"refs/cases/{case_id}", sha)
+    refs = tt_git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/cases/")
+    for gone in [name for name in (refs.stdout.split() if refs else []) if not (CASES / name).exists()]:
+        tt_git("update-ref", "-d", f"refs/cases/{gone}")
+    date = tt_git("show", "-s", "--format=%cd", "--date=short", sha)
+    pin = {"sha": sha, "date": date.stdout.strip() if date else ""}
+    if error:
+        pin["note"] = f"The fetch failed ({error}), so this is the copy an earlier case fetched."
+    return pin
+
+
+def tt_metal_pin(status: Status) -> dict[str, str]:
+    """The case's tt-metal commit. A case without one, or whose commit is gone, fetches it now."""
+    pin: dict[str, str] = status.get("tt_metal") or {}
+    if pin.get("sha"):
+        present = run_cmd(["git", "-C", str(TT_METAL), "cat-file", "-e", f"{pin['sha']}^{{commit}}"], HOME, False)
+        if present.returncode == 0:
+            return pin
+    pin = status["tt_metal"] = pin_tt_metal(status["id"])
+    save_status(status)
+    return pin
     ignore = HOME / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n")
@@ -321,13 +397,53 @@ def auto(status: Status) -> bool:
     return effective_mode(status) == "auto"
 
 
+BUILT_SOURCES = ("ttexalens/cpp", "riscv-src")
+KEEP_GATE_HELP = "in auto mode, the developer still takes this gate (plan is Gate A, result Gate B); repeatable"
+
+
+def gate_in(state: str) -> str | None:
+    return next((name for name, (taken_in, _, _) in GATES.items() if taken_in == state), None)
+
+
+def kept_gates(status: Status) -> list[str]:
+    """The gates the developer takes in auto mode too: kept by the case (--keep-gate) or by config.json."""
+    kept = status.get("keep_gates") or []
+    return [gate for gate in GATES if gate in kept or CONFIG["gates"].get(gate) != "auto"]
+
+
+def claude_process(pid: int | None = None) -> dict[str, Any] | None:
+    """The Claude Code process this command runs under (or process `pid`, if it is one): pid and start time."""
+    pid = pid or os.getppid()
+    while pid > 1:
+        try:
+            program = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            return None
+        if Path(program).name == "claude":
+            return {"pid": pid, "start": fields[19]}
+        pid = int(fields[1])
+    return None
+
+
 def claim(status: Status) -> bool:
-    """Record the Claude Code session that drives the case, so that its Stop hook knows what is unfinished."""
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if not session or status.get("session") == session:
-        return False
-    status["session"] = session
-    return True
+    """Record the Claude Code session and process that drive the case, so that its Stop hook knows what is
+    unfinished, and refuse a second Claude Code process: two orchestrators on one case run every step twice."""
+    session, me = os.environ.get("CLAUDE_CODE_SESSION_ID"), claude_process()
+    driver = status.get("driver") or {}
+    if me and driver and driver["pid"] != me["pid"] and claude_process(driver["pid"]) == driver:
+        die(
+            f"another Claude Code process (pid {driver['pid']}) drives {status['id']}; two orchestrators would run "
+            "every step twice. Nothing was changed. Ask the developer which one goes on: this one can take the case "
+            f"only after that process has ended. It can outlive its window: the developer ends it with `kill "
+            f"{driver['pid']}` in a terminal."
+        )
+    changed = False
+    if me and driver != me:
+        status["driver"], changed = me, True
+    if session and status.get("session") != session:
+        status["session"], changed = session, True
+    return changed
 
 
 def auto_cases(session: str) -> list[Status]:
@@ -362,7 +478,9 @@ def next_step(status: Status) -> str:
         return f"{RUN} advance {status['id']} {status.get('blocked_from')}, then go on"
     if closing_step(status):
         return closing_step(status)
-    return (AUTO_NEXT if auto(status) else NEXT).get(state) or NEXT.get(state, "")
+    if auto(status) and gate_in(state) not in kept_gates(status):
+        return AUTO_NEXT.get(state) or NEXT.get(state, "")
+    return NEXT.get(state, "")
 
 
 def gate_file(status: Status, gate: str) -> str:
@@ -738,6 +856,9 @@ def report_problems(case_id: str, status: Status | None = None) -> list[str]:
     hardware = status.get("hardware") or {}
     if hardware.get("iteration") == status["iteration"] and "**Hardware:**" not in text:
         problems.append(f"report.md: add this line under '## Verification': {hardware['line']}")
+    triage = status.get("triage") or {}
+    if triage.get("iteration") == status["iteration"] and "**Triage:**" not in text:
+        problems.append(f"report.md: add this line under '## Verification': {triage['line']}")
     counted = re.sub(r"^## Decisions\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
     return problems + size_problems("report.md", counted, LIMITS["report_words"])
 
@@ -870,25 +991,74 @@ def gates_ok(status: Status, checkout: Path) -> bool:
     return bool(gates.get("ok")) and covers(status, checkout, str(gates.get("head") or ""))
 
 
-def lib_docs_state(checkout: Path, log: list[str]) -> str:
-    def normalize(text: str) -> str:
-        return "\n".join(line.rstrip() for line in text.splitlines()).strip()
-
+def generated_lib_docs(tree: Path, log: list[str]) -> str | None:
+    """The lib docs that the generator writes for the source in `tree`. It parses the source and needs no build."""
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "lib-docs.md"
         cmd = [sys.executable, "-m", "docs.bin.generate-lib-docs", "ttexalens", str(output)]
-        result = run_cmd(cmd, checkout, check=False, timeout=900)
+        result = run_cmd(cmd, tree, check=False, timeout=900)
         if result.returncode != 0 or not output.is_file():
-            log.append(f"===== lib docs: generator failed\n{result.stdout}{result.stderr}")
-            return "FAIL"
-        if normalize(output.read_text()) == normalize((checkout / "docs" / "ttexalens-lib-docs.md").read_text()):
-            return "ok"
+            log.append(f"===== lib docs: generator failed in {tree}\n{result.stdout}{result.stderr}")
+            return None
+        return output.read_text()
+
+
+def expected_lib_docs(checkout: Path, base: str, log: list[str]) -> str | None:
+    """The base's committed lib docs with exactly the changes that the case's code makes to the generated docs.
+
+    Drift the base already has stays out of the case. Where the case's changes overlap that drift, the whole
+    regenerated file is expected.
+    """
+    head = generated_lib_docs(checkout, log)
+    if head is None:
+        return None
+    with tempfile.TemporaryDirectory() as directory:
+        tree, archive = Path(directory) / "base", Path(directory) / "base.tar"
+        tree.mkdir()
+        package = git(checkout, "ls-tree", "--name-only", base, "docs/__init__.py")
+        paths = ["ttexalens", "docs/bin", *([package] if package else [])]
+        run_cmd(["git", "archive", "--output", str(archive), base, *paths], checkout)
+        run_cmd(["tar", "-xf", str(archive), "-C", str(tree)], checkout)
+        generated_base = generated_lib_docs(tree, log)
+        if generated_base is None:
+            return None
+        committed, before, after = (Path(directory) / name for name in ("committed.md", "before.md", "after.md"))
+        committed.write_text(git(checkout, "show", f"{base}:docs/ttexalens-lib-docs.md") + "\n")
+        before.write_text(generated_base)
+        after.write_text(head)
+        merged = run_cmd(["git", "merge-file", "-p", str(committed), str(before), str(after)], checkout, check=False)
+    if merged.returncode == 0:
+        return merged.stdout
+    log.append("===== lib docs: the case's changes overlap the base's own drift, so the whole file is regenerated")
+    return head
+
+
+def lib_docs_state(case_id: str, checkout: Path, base: str, log: list[str]) -> str:
+    def normalize(text: str) -> str:
+        return "\n".join(line.rstrip() for line in text.splitlines()).strip()
+
+    expected = expected_lib_docs(checkout, base, log)
+    if expected is None:
+        return "FAIL"
+    if normalize(expected) == normalize((checkout / "docs" / "ttexalens-lib-docs.md").read_text()):
+        return "ok"
     log.append(
-        "===== lib docs: docs/ttexalens-lib-docs.md is out of date. In the checkout run\n"
-        "python3 -m docs.bin.generate-lib-docs ttexalens docs/ttexalens-lib-docs.md\n"
+        "===== lib docs: docs/ttexalens-lib-docs.md must change exactly as this case's code changes the generated "
+        "docs, and nothing else. In the checkout run\n"
+        f"{RUN} lib-docs {case_id}\n"
         "python3 -m pre_commit run --files docs/ttexalens-lib-docs.md\nand commit the result."
     )
     return "FAIL"
+
+
+def cmd_lib_docs(args: argparse.Namespace) -> None:
+    status, checkout = load_status(args.case), checkout_dir(args.case)
+    log: list[str] = []
+    expected = expected_lib_docs(checkout, status["base_sha"], log)
+    if expected is None:
+        die("\n".join(log))
+    (checkout / "docs" / "ttexalens-lib-docs.md").write_text(expected)
+    print("wrote docs/ttexalens-lib-docs.md: the base's file with exactly the changes this case's code makes")
 
 
 def test_modules(names: list[str]) -> list[str]:
@@ -931,14 +1101,17 @@ def cmd_new_case(args: argparse.Namespace) -> None:
     git(checkout, "checkout", "--quiet", "-b", branch, base_sha)
     for name in ("findings", "review", "feedback"):
         (case / name).mkdir(parents=True)
+    tt_metal = pin_tt_metal(case_id)
     status: Status = {
         "schema": 3,
         "id": case_id,
         "state": "shaping",
         "mode": args.mode,
+        "keep_gates": args.keep_gate or [],
         "created": now(),
         "base_ref": base_ref,
         "base_sha": base_sha,
+        "tt_metal": tt_metal,
         "branch": branch,
         "branch_given": bool(args.name),
         "verdict": None,
@@ -953,12 +1126,16 @@ def cmd_new_case(args: argparse.Namespace) -> None:
     save_status(status)
     if args.issue_file:
         shutil.copy2(args.issue_file, case / "issue.md")
-    log_event(case_id, event="new-case", base=base_sha, mode=effective_mode(status))
+    log_event(case_id, event="new-case", base=base_sha, mode=effective_mode(status), tt_metal=tt_metal.get("sha"))
     print(
         f"case: {case_id}\nmode: {effective_mode(status)}\ncase directory: {case}\ncheckout: {checkout}\n"
         f"branch: {branch} at {base_ref} ({base_sha[:9]})"
         + ("" if args.name else "   (provisional: take-issue names it from the issue title)")
     )
+    if tt_metal.get("sha"):
+        print(f"tt-metal: main at {tt_metal['sha'][:9]} ({tt_metal['date']}). {tt_metal.get('note', '')}".rstrip())
+    else:
+        print(f"tt-metal: unavailable, {tt_metal['error']}. The first investigator tries again.")
 
 
 def cmd_fetch_issue(args: argparse.Namespace) -> None:
@@ -1073,9 +1250,11 @@ def cmd_status(args: argparse.Namespace) -> None:
     if state == "blocked":
         print(f"blocked because: {status.get('blocked_reason')}")
     mode = effective_mode(status)
+    kept = kept_gates(status) if mode == "auto" else []
     print(
         f"mode: {mode}"
         + ("   (the script takes the gates whose checks pass; nobody is asked)" if mode == "auto" else "")
+        + (f"\nthe developer takes gate {', '.join(kept)}; the run waits there" if kept else "")
         + f"\ncase directory: {case}\ncheckout: {checkout}"
     )
     print(f"branch: {status['branch']} (base {status['base_ref']} {status['base_sha'][:9]})")
@@ -1125,7 +1304,24 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  {hardware.get('line')}")
     if status["agents"]:
         print("agents: " + "  ".join(f"{role}={agent}" for role, agent in status["agents"].items()))
+    waiting = unreported(args.case) if state not in ("closed", "abandoned", "rejected") else []
+    if waiting:
+        print("agents without a logged return since their last start (one a restart stopped: spawn ... --resume <id>):")
+        for record in waiting:
+            output = agent_output(record) if record.get("role") == "investigator" else None
+            print(f"  {record.get('role')} {record.get('agent')}" + (f"  {output.name}" if output else ""))
     print(f"next: {next_step(status)}")
+
+
+def unreported(case_id: str) -> list[dict[str, Any]]:
+    """The case's agents whose first start or latest continuation has no logged return after it."""
+    last: dict[str, str] = {}
+    for line in (CASES / case_id / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("agent") and entry.get("event") in ("continue", "return"):
+            last[str(entry["agent"])] = entry["event"]
+    records = budget_records(case_id)
+    return [record for record in records if last.get(str(record.get("agent")), "continue") == "continue"]
 
 
 def cmd_path(args: argparse.Namespace) -> None:
@@ -1175,19 +1371,27 @@ def cmd_hash(args: argparse.Namespace) -> None:
 def cmd_mode(args: argparse.Namespace) -> None:
     status = load_status(args.case)
     claim(status)
+    if args.keep_gate and args.mode != "auto":
+        die(f"--keep-gate goes with auto mode: {RUN} mode {args.case} auto --keep-gate <gate>")
     if args.mode:
         status["mode"] = args.mode
-        log_event(args.case, event="mode", mode=args.mode)
+        status["keep_gates"] = args.keep_gate or []
+        log_event(args.case, event="mode", mode=args.mode, keep_gates=status["keep_gates"])
     save_status(status)
     mode = effective_mode(status)
     print(f"{args.case}: mode {mode}")
     if mode == "auto":
-        waiting = [gate for gate in GATES if CONFIG["gates"][gate] != "auto"]
+        waiting = kept_gates(status)
         print(
             "auto mode: nobody is asked and nothing waits. The script takes a gate when its checks pass (approve ... "
             "--by auto), every refusal names what to do instead, and the session's Stop hook keeps the run going "
             "until the case is closed with the code on its branch. Nothing is pushed."
-            + (f"\nstill waiting for the developer (gates.* in config.json): {', '.join(waiting)}" if waiting else "")
+            + (
+                f"\nthe developer takes these gates in auto mode too: {', '.join(waiting)}. The run stops there and "
+                "waits, as in guided mode, and asks nothing before"
+                if waiting
+                else ""
+            )
             + "\nClaude Code's own permission prompts are separate: an unattended run needs a permission mode that "
             "does not prompt for the commands the agents run"
         )
@@ -1202,8 +1406,11 @@ def cmd_approve(args: argparse.Namespace) -> None:
                 "this case is in guided mode: only the developer approves, with 'approve <hash>'. "
                 f"Auto mode is switched on by the developer: {RUN} mode {args.case} auto"
             )
-        if CONFIG["gates"][args.gate] != "auto":
-            die(f"gates.{args.gate} in config.json keeps this gate for the developer, in auto mode too")
+        if args.gate in kept_gates(status):
+            die(
+                f"the developer takes gate '{args.gate}' of this case in auto mode too: show it as in guided mode "
+                "and wait for their 'approve <hash>'"
+            )
     elif args.by != "user":
         die("--by is 'user' (the developer typed the approval) or 'auto'")
     state, _, target = GATES[args.gate]
@@ -1424,6 +1631,21 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     f"{RUN} hw-test {case_id} again, or they go on without it: "
                     f'{RUN} hw-test {case_id} --target <target> --skip "<their words>"'
                 )
+            missing, failing, untested = metal_triage_problems(status, checkout)
+            if missing:
+                skip = f'. If the developer says to go on without it: {RUN} triage {case_id} --skip "<their words>"'
+                die(
+                    f"{'; '.join(missing)}. The branch changes code tt-metal uses: {RUN} triage {case_id} (in the "
+                    f"background, after hw-test){'' if auto(status) else skip}"
+                )
+            if failing and auto(status):
+                fallback(status, "fixes", "tt-metal's triage tests fail:", failing)
+            if untested and not auto(status):
+                die(
+                    "not run: " + "; ".join(untested) + f". The developer frees the board, or you run hw-test there, "
+                    f"then {RUN} triage {case_id} again; or they go on without it: {RUN} triage {case_id} --target "
+                    '<target> --skip "<their words>"'
+                )
         hits = leak_problems(case_id, "public")
         if hits:
             fallback(status, "fixes", "possible internal information on the public surface:", hits)
@@ -1489,9 +1711,31 @@ def cmd_set(args: argparse.Namespace) -> None:
     print(f"{args.case}: {args.key} = {args.value}")
 
 
+COUNT_ASKERS = {"triage": "triager"}
+
+
+def last_role_event(case_id: str, role: str) -> dict[str, Any] | None:
+    """The role's last spawn, continue or return in run.jsonl."""
+    last = None
+    for line in (CASES / case_id / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("role") == role and entry.get("event") in ("spawn", "continue", "return"):
+            last = entry
+    return last
+
+
 def cmd_count(args: argparse.Namespace) -> None:
     status = load_status(args.case)
     claim(status)
+    asker = COUNT_ASKERS.get(args.name)
+    if asker:
+        last = last_role_event(args.case, asker)
+        if not last or last["event"] != "return" or "needs-facts" not in str(last.get("note") or ""):
+            die(
+                f"a {args.name} round is counted only when the {asker} has returned needs-facts and that return is "
+                f"logged ({RUN} log {args.case} {asker} return --note needs-facts --agent <id>). Nothing counted: "
+                f"start the {asker} first, without counting."
+            )
     bump(status, args.name)
     save_status(status)
     print(f"{args.case}: {args.name} {status['rounds'][args.name]}/{CONFIG['caps'][args.name]}")
@@ -1519,10 +1763,11 @@ def provision_problem(case_id: str) -> str | None:
     checkout = checkout_dir(case_id)
 
     def native_tree(repo: Path) -> str:
-        return git(repo, "rev-parse", "HEAD:ttexalens/cpp", check=False)
+        return " ".join(git(repo, "rev-parse", f"HEAD:{tree}", check=False) for tree in BUILT_SOURCES)
 
-    if native_tree(REPO) != native_tree(checkout) or git(REPO, "status", "--porcelain", "--", "ttexalens/cpp"):
-        return f"the native sources of the working tree and the checkout differ: {RUN} build {case_id}"
+    dirty = any(git(repo, "status", "--porcelain", "--", *BUILT_SOURCES) for repo in (REPO, checkout))
+    if native_tree(REPO) != native_tree(checkout) or dirty:
+        return f"the native or kernel sources of the working tree and the checkout differ: {RUN} build {case_id}"
     products = sorted((REPO / "ttexalens").glob("_native_ttexalens*.so"))
     stub = REPO / "ttexalens" / "_native_ttexalens"
     if not products or not (stub / "__init__.pyi").is_file():
@@ -1542,11 +1787,29 @@ def cmd_provision(args: argparse.Namespace) -> None:
     cmd_env_check(args)
 
 
+def native_stale(case_id: str) -> bool:
+    """Whether the case changed native or kernel sources after the checkout last built them."""
+    status, checkout = load_status(case_id), checkout_dir(case_id)
+    # the working tree, not HEAD: a role builds before it commits
+    changed = git(checkout, "diff", "--name-only", status["base_sha"]).splitlines()
+    changed += git(checkout, "ls-files", "--others", "--exclude-standard").splitlines()
+
+    def newest(paths: Iterable[Path]) -> float:
+        return max((path.stat().st_mtime for path in paths if path.exists()), default=0.0)
+
+    native = [checkout / name for name in changed if name.startswith("ttexalens/cpp/")]
+    built = [path.stat().st_mtime for path in (checkout / "ttexalens").glob("_native_ttexalens*.so")]
+    if native and (not built or min(built) < newest(native)):
+        return True
+    kernels = [checkout / name for name in changed if name.startswith("riscv-src/")]
+    return bool(kernels) and newest((checkout / "build" / "riscv-src").glob("*/*.elf")) < newest(kernels)
+
+
 def cmd_build(args: argparse.Namespace) -> None:
     status, case, checkout = load_status(args.case), case_dir(args.case), checkout_dir(args.case)
     claim(status)
     log, notes = numbered(case / "gates", "build.log"), []
-    if env_problems(args.case):
+    if env_problems(args.case) or native_stale(args.case):
         problem = provision_problem(args.case)
         notes.append(problem or "copied the native module and its stub from the working tree")
         if problem:
@@ -1563,6 +1826,11 @@ def cmd_build(args: argparse.Namespace) -> None:
             except subprocess.TimeoutExpired:
                 notes.append(f"{' '.join(cmd)} did not finish in 90 minutes")
     problems = env_problems(args.case)
+    if not problems and native_stale(args.case):
+        problems.append(
+            f"the native module or the kernels are still older than the changed sources in ttexalens/cpp/ or "
+            f"riscv-src/ (log: {log})"
+        )
     log.write_text("\n\n".join(notes + problems) + "\n")
     status["build"] = {"ok": not problems, "log": str(log), "time": now()}
     save_status(status)
@@ -1614,15 +1882,15 @@ def cmd_gates(args: argparse.Namespace) -> None:
         if any(name.endswith(".py") for name in changed):
             check("mypy", [python, "-m", "mypy"])
             check("basedpyright", [python, "-m", "basedpyright"])
-        native = [checkout / name for name in changed if name.startswith("ttexalens/cpp/")]
-        if native:
-            newest = max((path.stat().st_mtime for path in native if path.exists()), default=0.0)
-            built = [path.stat().st_mtime for path in (checkout / "ttexalens").glob("_native_ttexalens*.so")]
-            checks["native build"] = "ok" if built and min(built) >= newest else "FAIL"
+        if any(name.startswith("ttexalens/cpp/") for name in changed):
+            checks["native build"] = "FAIL" if native_stale(args.case) else "ok"
             if checks["native build"] == "FAIL":
-                log.append(f"===== native build: sources changed; the developer must run make in {checkout}")
+                log.append(
+                    "===== native build: the native module or the kernels are older than the changed sources; "
+                    f"{RUN} build {args.case} rebuilds them. Last build log: {(status.get('build') or {}).get('log', 'none')}"
+                )
         if any(name.startswith("ttexalens/") for name in changed):
-            checks["lib docs"] = lib_docs_state(checkout, log)
+            checks["lib docs"] = lib_docs_state(args.case, checkout, base, log)
         check("device-free tests", [python, "-m", "unittest", *CONFIG["device_free_tests"]])
         load_only = [module for module in test_modules(changed) if not device_free(module)]
         if load_only:
@@ -1703,6 +1971,7 @@ pids=$(holders)
 echo "holders=$pids"
 for pid in $pids; do echo "holder=$(ps -o user=,etime=,args= -p "$pid" 2>/dev/null | cut -c1-120)"; done
 echo "head=$(git -C @ROOT@/tt-exalens rev-parse -q --verify HEAD 2>/dev/null)"
+echo "metal=$(cat @ROOT@/triage/tt-metal/.pipeline-sha 2>/dev/null)"
 for program in git python3 flock timeout sha256sum; do command -v "$program" >/dev/null || echo "missing=$program"; done
 """
 )
@@ -1831,6 +2100,11 @@ def ird_tables() -> tuple[list[dict[str, str]], dict[str, dict[str, str]]]:
         command = ssh_command(host, script) if host else ["bash", "-c", script]
         try:
             result = subprocess.run(command, text=True, capture_output=True, timeout=300)
+            for _ in range(2):  # ssh exits 255 when it cannot connect; a busy sshd also closes new connections
+                if result.returncode != 255 or not host:
+                    break
+                time.sleep(15)
+                result = subprocess.run(command, text=True, capture_output=True, timeout=300)
         except subprocess.TimeoutExpired:
             problem = "no answer within 5 minutes"
             continue
@@ -1918,6 +2192,28 @@ def hw_tests(status: Status, checkout: Path, sha: str, given: list[str]) -> tupl
         elif not any("/".join(parts[:end]) + ".py" in tracked for end in range(len(parts), 0, -1)):
             problems.append(f"no test module for {name} at {sha[:9]}")
     return names, problems
+
+
+def loaded_tests(case_id: str, checkout: Path, names: list[str]) -> tuple[list[str], list[str]]:
+    """The names a board runs, with a @parameterized_class base (or a test of it) replaced by the classes generated
+    from it (or that test in each), and the names that would run nothing: they do not load, or hold no tests."""
+    if not names or env_problems(case_id):
+        return names, []
+    result = run_cmd([sys.executable, "-c", LOAD_COUNTS, *names], checkout, check=False, timeout=600)
+    rows = {row[0]: row[1:] for line in result.stdout.splitlines() if len(row := line.split("\t")) == 3}
+    runs, problems = [], []
+    for name in names:
+        state, generated = rows.get(name, ("ok", ""))
+        if state == "expanded":
+            print(f"{name} is on a @parameterized_class base; running it in {len(generated.split())} generated classes")
+            runs += generated.split()
+        elif state == "error":
+            problems.append(f"{name} does not load: {RUN} test {case_id} {name} shows why")
+        elif state == "empty":
+            problems.append(f"{name} holds no tests at {git(checkout, 'rev-parse', '--short', 'HEAD')}")
+        else:
+            runs.append(name)
+    return runs, problems
 
 
 def hw_targets(status: Status, checkout: Path, sha: str, names: list[str], given: list[str]) -> list[str]:
@@ -2046,7 +2342,7 @@ def board_probe(reservation: dict[str, str], root: str) -> dict[str, Any]:
         key, _, value = line.partition("=")
         if key in ("holder", "missing"):
             facts[key].append(value.strip())
-        elif key in ("host", "devices", "holders", "head"):
+        elif key in ("host", "devices", "holders", "head", "metal"):
             facts[key] = value.strip()
     if facts["missing"]:
         facts.update(state="not-run", why="missing on the machine: " + ", ".join(facts["missing"]))
@@ -2571,12 +2867,13 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
         if not auto(status):
             die(f"the gates are not green for {head[:9]}: {RUN} gates {args.case}. Hardware runs test checked code.")
         print(f"warning: the gates are not green for {head[:9]}; auto mode tests it anyway", file=sys.stderr)
-    names, problems = hw_tests(status, checkout, head, args.tests or [])
+    asked, problems = hw_tests(status, checkout, head, args.tests or [])
+    names, problems = loaded_tests(args.case, checkout, asked) if not problems else (asked, problems)
     commands, wrong = hw_commands(status, checkout, head)
     if problems or wrong:
         die("these cannot run:\n- " + "\n- ".join(problems + wrong))
     # the case's own run, which the report and the gate to it count; a role's request for other tests does not
-    own = not args.tests or not own_names or set(names) == set(own_names)
+    own = not args.tests or not own_names or set(asked) == set(own_names)
     commands = commands if own else []
     if not names and not commands:
         if not auto(status) or trial:
@@ -2695,7 +2992,416 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
                 "Only they decide about a host restart"
             )
     if not failing and not untested:
-        print("next: every target that could run passed; go on to the report")
+        if triage_needed(status, checkout, head):
+            print(
+                f"next: every target that could run passed. The branch changes code tt-metal uses: {RUN} triage "
+                f"{args.case} (in the background), then the report"
+            )
+        else:
+            print("next: every target that could run passed; go on to the report")
+    sys.exit(1 if failing else (2 if untested and not auto(status) else 0))
+
+
+# ---------------------------------------------------------------- tt-metal triage tests
+
+TRIAGE: dict[str, Any] = HW.get("triage") or {}
+TRIAGE_HOME = HOME / "triage"
+TRIAGE_TARGETS = ("wormhole", "blackhole")
+TRIAGE_ARCHS = {"wormhole": "wormhole_b0", "blackhole": "blackhole"}
+TRIAGE_SUITES = {"merge-gate": "merge gate", "hang-report": "hang report"}
+TRIAGE_REASONS = {
+    **HW_REASONS,
+    "setup-failed": "tt-metal could not be set up",
+    "no-hw-run": "the board holds no hardware run of this commit",
+}
+# Bash run on the board after hw-test built the case's commit there; tt-metal arrives on stdin when @SEND@ is set.
+TRIAGE_REMOTE = (
+    HOLDERS
+    + r"""say() { echo "PIPELINE: $*"; }
+R=@ROOT@; T="$R/triage"; M="$T/tt-metal"; C="$R/tt-exalens"
+mkdir -p "$T" || { say "fail: cannot create $T"; exit 70; }
+exec 9>"$R/lock"
+flock -n 9 || { say "busy: another pipeline run holds $R/lock"; exit 75; }
+h=$(holders); if [ -n "$h" ]; then say "busy: process $h holds the board"; exit 75; fi
+head=$(git -C "$C" rev-parse -q --verify HEAD 2>/dev/null)
+if [ "$head" != @SHA@ ] || ! ls "$C"/ttexalens/_native_ttexalens*.so >/dev/null 2>&1; then
+  say "no-hw-run: the tt-exalens checkout here holds ${head:-nothing}, not a build of @SHA@"; exit 77
+fi
+if [ -n "@SEND@" ]; then
+  say "receive tt-metal @METAL@"
+  rm -rf "$M" "$T/cache"
+  tar -C "$T" -xf - || { say "fail: receive tt-metal"; exit 70; }
+  cd "$M" || { say "fail: no tt-metal"; exit 70; }
+  say "create the Python environment"
+  timeout @SETUP_TIMEOUT@ ./create_venv.sh --force > "$T/create_venv.log" 2>&1
+  [ -x python_env/bin/python ] || { tail -20 "$T/create_venv.log"; say "fail: create_venv"; exit 70; }
+  uv pip install -q --python python_env/bin/python -r .pipeline-requirements.txt ||
+    { say "fail: tt-metal's Python requirements"; exit 70; }
+  echo @METAL@ > .pipeline-sha
+fi
+cd "$M" && [ "$(cat .pipeline-sha 2>/dev/null)" = @METAL@ ] || { say "fail: no tt-metal @METAL@ here"; exit 70; }
+P="$M/python_env/bin/python"; U=""
+if [ -n "@UMD@" ]; then
+  U="$T/umd-@UMD@"
+  if [ ! -d "$U/tt_umd" ]; then
+    say "install tt-umd @UMD@"
+    uv pip install -q --no-deps --python "$P" --target "$U" tt-umd==@UMD@ || { say "fail: tt-umd @UMD@"; exit 70; }
+  fi
+fi
+rm -rf "$T/exalens" && mkdir -p "$T/exalens" && cp -a "$C/ttexalens" "$T/exalens/" || { say "fail: copy tt-exalens"; exit 70; }
+export ARCH_NAME=@ARCH@ TT_METAL_HOME="$M" TT_LOGGER_LEVEL=warn TT_METAL_CACHE="$T/cache"
+export PYTHONPATH="$T/exalens${U:+:$U}:$M:$M/ttnn:$M/tools" PATH="$M/python_env/bin:$PATH" VIRTUAL_ENV="$M/python_env"
+"$P" -c "import ttexalens, tt_umd; print('PIPELINE: imports', ttexalens.__file__, tt_umd.__file__)" ||
+  { say "fail: imports"; exit 70; }
+mkdir -p generated/test_reports && rm -f generated/test_reports/hang_report_*.xml
+reset_board() {
+  h=$(holders)
+  if [ -n "$h" ]; then say "reset skipped: process $h holds the board"; return 1; fi
+  if timeout 300 @RESET@; then say "reset ok"; else say "reset failed"; return 1; fi
+}
+say "run merge-gate"
+TT_METAL_RESET_DEVICE_AFTER_HANG=1 timeout -k 30 @MERGE_TIMEOUT@ "$P" -m pytest -v -s ./tools/tests/triage/ \
+  --ignore=./tools/tests/triage/test_hang_report.py 2>&1
+rc=$?; say "exit $rc merge-gate"
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then reset_board || { say "wedged"; exit 76; }; fi
+h=$(holders); if [ -n "$h" ]; then say "busy: process $h holds the board"; exit 75; fi
+say "run hang-report"
+timeout -k 30 @HANG_TIMEOUT@ "$P" -m pytest -v -s ./tools/tests/triage/test_hang_report.py 2>&1
+rc=$?; say "exit $rc hang-report"
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then reset_board || { say "wedged"; exit 76; }; fi
+say "done"
+"""
+)
+
+
+@dataclasses.dataclass
+class TriageRun:
+    """One run of tt-metal's triage tests against the case's commit."""
+
+    sha: str
+    metal: str
+    tree: Path
+    umd: str
+    directory: Path
+    number: int
+
+    def log(self, target: str) -> Path:
+        return self.directory / f"{self.number:02d}-triage-{target}.log"
+
+
+def triage_needed(status: Status, checkout: Path, head: str) -> bool:
+    """tt-metal's triage tools use everything in ttexalens/ except the CLI commands (AGENTS.md): a branch that
+    changes such code is checked with tt-metal's triage tests."""
+    if not HW.get("enabled") or not TRIAGE.get("enabled"):
+        return False
+    pattern = re.compile(str(TRIAGE.get("changes", r"^ttexalens/(?!cli_commands/)")))
+    changed = git(checkout, "diff", "--name-only", status["base_sha"], head, check=False).splitlines()
+    return any(pattern.match(name) for name in changed)
+
+
+def triage_tree(status: Status) -> tuple[Path, str]:
+    """tt-metal built with its tests on this host. A build younger than reuse_days is reused, whatever its commit;
+    otherwise the case's tt-metal commit is built in its place (about 10 minutes)."""
+    TRIAGE_HOME.mkdir(parents=True, exist_ok=True)
+    tree, stamp = TRIAGE_HOME / "tt-metal", TRIAGE_HOME / "tt-metal.json"
+    with (TRIAGE_HOME / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        info = json.loads(stamp.read_text()) if stamp.is_file() else {}
+        fresh = time.time() - float(info.get("built", 0)) <= float(TRIAGE.get("reuse_days", 7)) * 86400
+        if info.get("sha") and fresh and (tree / ".pipeline-requirements.txt").is_file():
+            return tree, str(info["sha"])
+        pin = tt_metal_pin(status)
+        sha = str(pin.get("sha") or "")
+        if not sha:
+            raise HardwareError(f"the case has no tt-metal commit: {pin.get('error')}")
+        stamp.unlink(missing_ok=True)
+        shutil.rmtree(tree, ignore_errors=True)
+        quote = shlex.quote
+        script = "\n".join(
+            [
+                "set -e",
+                f"mkdir -p {quote(str(tree))} && cd {quote(str(tree))}",
+                f"git init -q && git remote add origin {quote(TT_METAL_URL)}",
+                f"git fetch -q --depth 1 {quote('file://' + str(TT_METAL))} {quote('refs/cases/' + status['id'])}",
+                "git checkout -q --detach FETCH_HEAD",
+                f'test "$(git rev-parse HEAD)" = {sha}',
+                "git submodule update --init --recursive --jobs 16 -q",
+                "./build_metal.sh --build-metal-tests",
+                "ls build/tools/tests/triage/hang_apps/*/triage_hang_app_* > /dev/null",
+            ]
+        )
+        log = TRIAGE_HOME / "build.log"
+        print(f"triage: building tt-metal {sha[:9]} with its tests in {tree} (about 10 minutes)", flush=True)
+        try:
+            with log.open("w") as out:
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    timeout=int(TRIAGE.get("build_timeout", 3600)),
+                )
+        except subprocess.TimeoutExpired:
+            raise HardwareError(f"the tt-metal build did not end in time: {log}") from None
+        if result.returncode:
+            raise HardwareError(f"the tt-metal build failed: {log}")
+        listed = re.search(r"^dependencies\s*=\s*\[(.*?)^\]", (tree / "pyproject.toml").read_text(), re.M | re.S)
+        # create_venv.sh cannot install ttnn in editable mode without .git, so its dependencies are installed instead
+        requirements = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
+        (tree / ".pipeline-requirements.txt").write_text("".join(f"{line}\n" for line in requirements))
+        stamp.write_text(json.dumps({"sha": sha, "built": time.time()}))
+        return tree, sha
+
+
+def judge_triage(log: Path, code: int) -> dict[str, Any]:
+    text = log.read_text(errors="replace")
+    markers = re.findall(r"^PIPELINE: (.*)$", text, re.MULTILINE)
+    suites: dict[str, Any] = {}
+    failing: list[tuple[str, dict[str, Any], str]] = []
+    pattern = r"^PIPELINE: run ([\w-]+)\n(.*?)^PIPELINE: exit (-?\d+) \1$"
+    for name, body, rc in re.findall(pattern, text, re.MULTILINE | re.DOTALL):
+        summary = re.findall(r"^=+ (.+?) in [\d.]+s(?: \([\d:]+\))? =+$", body, re.MULTILINE)
+        counts = re.sub(r",? \d+ warnings?", "", summary[-1]) if summary else ""
+        timeout = int(rc) in (124, 137)
+        suites[name] = {"ok": rc == "0", "timeout": timeout, "text": "timed out" if timeout else counts or f"exit {rc}"}
+        if not suites[name]["ok"]:
+            failing.append((TRIAGE_SUITES.get(name, name), suites[name], body))
+    busy = next((marker for marker in markers if marker.startswith("busy")), "")
+    failed = next((marker for marker in markers if marker.startswith("fail: ")), "")
+    absent = next((marker for marker in markers if marker.startswith("no-hw-run: ")), "")
+    if "wedged" in markers:
+        state, why = "wedged", "a test hung and tt-smi -r did not bring the board back"
+    elif busy:
+        state, why = "busy", busy[6:]
+    elif absent:
+        state, why = "no-hw-run", absent[11:]
+    elif failed:
+        state, why = "setup-failed", failed[6:]
+    elif code == -1 or any(suite["timeout"] for suite in suites.values()):
+        state, why = "timeout", "a triage run did not end in time"
+    elif len(suites) < len(TRIAGE_SUITES):
+        state, why = "not-run", f"the run ended before the tests (exit {code})"
+    else:
+        state, why = ("failed" if failing else "passed"), ""
+    result: dict[str, Any] = {"state": state, "why": why, "suites": suites, "log": str(log)}
+    if failing and state in ("failed", "timeout"):
+        result["excerpt"] = write_excerpt(log, failing)
+    return result
+
+
+def triage_board(target: str, candidates: list[dict[str, str]], run: TriageRun, preferred: str) -> dict[str, Any]:
+    """The reserved board of the target that holds the hardware run of the case's commit."""
+    if not candidates:
+        return {"state": "no-reservation", "why": f"no {HW_TITLES[target]} reservation in 'ird list'"}
+    root = str(HW.get("remote_root", "/localdev/{user}/issue-pipeline")).format(user=user_name())
+    floor, tried, first = int(HW.get("min_minutes_left", 30)), [], ""
+    for reservation in sorted(candidates, key=lambda row: row.get("MACHINE") != preferred):
+        machine = reservation["MACHINE"]
+        left = minutes_left(reservation.get("TIME LEFT", ""))
+        if left is not None and left < floor:
+            tried.append(f"{machine}: the reservation ends in {left} minutes")
+            first = first or "no-reservation"
+            continue
+        facts = board_probe(reservation, root)
+        if not facts.get("state") and facts.get("head") != run.sha:
+            facts.update(
+                state="no-hw-run", why=f"it holds {str(facts.get('head') or 'nothing')[:9]}, not {run.sha[:9]}"
+            )
+        if facts.get("state"):
+            tried.append(f"{machine}: {facts['why']}")
+            first = first or str(facts["state"])
+            continue
+        send = facts.get("metal") != run.metal
+        values = {
+            "ROOT": shlex.quote(root),
+            "SHA": run.sha,
+            "METAL": run.metal,
+            "SEND": "1" if send else "",
+            "ARCH": TRIAGE_ARCHS[target],
+            "UMD": run.umd,
+            "SETUP_TIMEOUT": str(int(TRIAGE.get("setup_timeout", 1800))),
+            "MERGE_TIMEOUT": str(int(TRIAGE.get("merge_gate_timeout", 2700))),
+            "HANG_TIMEOUT": str(int(TRIAGE.get("hang_report_timeout", 1500))),
+            "RESET": str(HW.get("reset", "tt-smi -r")),
+        }
+        script = TRIAGE_REMOTE
+        for key, value in values.items():
+            script = script.replace(f"@{key}@", value)
+        limit = sum(int(values[key]) for key in ("SETUP_TIMEOUT", "MERGE_TIMEOUT", "HANG_TIMEOUT")) + 1800
+        log = run.log(target)
+        tar = None
+        with log.open("a") as out:
+            out.write(f"PIPELINE: {machine} ({reservation.get('board')}), commit {run.sha}, tt-metal {run.metal}\n")
+            out.flush()
+            if send:
+                excluded = [f"--exclude={name}" for name in (".git", ".cpmcache", "CMakeFiles")]
+                tar = subprocess.Popen(
+                    ["tar", "-C", str(run.tree.parent), *excluded, "-cf", "-", run.tree.name], stdout=subprocess.PIPE
+                )
+            command = ssh_command(machine, script, reservation.get("SSH PORT", ""))
+            process = subprocess.Popen(
+                command, stdin=tar.stdout if tar else subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT
+            )
+            if tar and tar.stdout:
+                tar.stdout.close()
+            try:
+                code = process.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                code = -1
+                out.write(f"PIPELINE: no end after {limit // 60} minutes; the ssh session was stopped\n")
+            if tar:
+                tar.kill()
+                tar.wait()
+        result = judge_triage(log, code)
+        result["why"] = "; ".join(part for part in [str(result.get("why") or ""), *tried] if part)
+        return {"machine": machine, "board": reservation.get("board", ""), **result}
+    return {"state": first or "not-run", "why": "; ".join(tried)}
+
+
+def triage_line(record: dict[str, Any]) -> str:
+    """The report's line. No machine names: it may reach the PR text."""
+    parts = []
+    for target, result in record["targets"].items():
+        title = HW_TITLES[target] + (f" {result['board']}" if result.get("board") else "")
+        if result["state"] in HW_TESTED:
+            ran = [f"{TRIAGE_SUITES.get(name, name)} {suite['text']}" for name, suite in result["suites"].items()]
+            parts.append(f"{title}: {'; '.join(ran) or result['state']}")
+        elif result["state"] == "skipped":
+            parts.append(f"{title}: not run; the developer decided: {result.get('why')}")
+        else:
+            parts.append(f"{title}: not run, {TRIAGE_REASONS.get(result['state'], result['state'])}")
+    metals = sorted({str(result.get("tt_metal") or "")[:9] for result in record["targets"].values()} - {""})
+    return f"**Triage:** tt-metal {', '.join(metals) or '-'}: " + (". ".join(parts) or "nothing ran") + "."
+
+
+def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, metal: str) -> str:
+    """Merge a triage run into the case's record, the latest result per target with the commit it checked."""
+    record = status.get("triage") or {}
+    earlier = record.get("targets") if record.get("iteration") == status["iteration"] else None
+    merged = dict(earlier) if isinstance(earlier, dict) else {}
+    merged.update(
+        {target: {**result, "sha": sha, "tt_metal": metal, "time": now()} for target, result in results.items()}
+    )
+    ordered = {target: merged[target] for target in TRIAGE_TARGETS if target in merged}
+    status["triage"] = {"iteration": status["iteration"], "targets": ordered, "time": now()}
+    status["triage"]["line"] = triage_line(status["triage"])
+    accepted = [problem for problem in status.get("accepted") or [] if not problem.startswith("triage: ")]
+    if auto(status):
+        accepted += [
+            f"triage: {HW_TITLES[target]} not run: {TRIAGE_REASONS.get(result['state'], result['state'])}"
+            for target, result in ordered.items()
+            if result["state"] not in HW_TESTED and result["state"] not in HW_NOTED
+        ]
+    if accepted or "accepted" in status:
+        status["accepted"] = accepted
+    save_status(status)
+    log_event(
+        status["id"], event="triage", sha=sha, tt_metal=metal, targets={t: r["state"] for t, r in results.items()}
+    )
+    return str(status["triage"]["line"])
+
+
+def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], list[str], list[str]]:
+    """Like hardware_problems, for tt-metal's triage tests, when the branch changes code tt-metal uses."""
+    if not triage_needed(status, checkout, git(checkout, "rev-parse", "HEAD")):
+        return [], [], []
+    record = status.get("triage") or {}
+    results: dict[str, Any] = (record.get("targets") or {}) if record.get("iteration") == status["iteration"] else {}
+    missing, failing, untested = [], [], []
+    for target in TRIAGE_TARGETS:
+        result, title = results.get(target) or {}, HW_TITLES[target]
+        if not covers(status, checkout, str(result.get("sha") or "")):
+            missing.append(f"no tt-metal triage run of the current commit on {title}")
+        elif result["state"] in ("failed", "timeout"):
+            failing.append(f"tt-metal's triage tests fail on {title}: {result.get('excerpt') or result.get('log')}")
+        elif result["state"] not in HW_TESTED and result["state"] not in HW_NOTED:
+            untested.append(f"triage on {title} not run: {TRIAGE_REASONS.get(result['state'], result['state'])}")
+    return missing, failing, untested
+
+
+def cmd_triage(args: argparse.Namespace) -> None:
+    status, case, checkout = load_status(args.case), case_dir(args.case), checkout_dir(args.case)
+    if not HW.get("enabled") or not TRIAGE.get("enabled"):
+        die("triage runs are off: hardware.triage.enabled in .claude/pipeline/config.json")
+    if claim(status):
+        save_status(status)
+    require_clean(checkout)
+    head = git(checkout, "rev-parse", "HEAD")
+    if not triage_needed(status, checkout, head):
+        die("the branch changes no code that tt-metal uses (hardware.triage.changes): no triage run is needed")
+    targets = [target for target in TRIAGE_TARGETS if target in (args.target or TRIAGE_TARGETS)]
+    if args.skip:
+        if auto(status):
+            die("auto mode does not skip triage: run triage; what cannot run is recorded for the report")
+        print(
+            record_triage(
+                status, {target: {"state": "skipped", "why": args.skip.strip()} for target in targets}, head, ""
+            )
+        )
+        return
+    try:
+        tree, metal = triage_tree(status)
+        reservations, machines = ird_tables()
+    except HardwareError as error:
+        state = "ird-failed" if "ird list" in str(error) else "setup-failed"
+        print(f"{error}\n{record_triage(status, {t: {'state': state, 'why': str(error)} for t in targets}, head, '')}")
+        if not auto(status):
+            die(
+                "next: tell the developer what failed; they fix it (then triage again) or go on without it: "
+                f'{RUN} triage {args.case} --skip "<their words>"'
+            )
+        print("auto mode: recorded for the report")
+        return
+    remember_machines([row.get("MACHINE", "") for row in reservations] + [str(HW.get("ird_host", ""))])
+    candidates = hw_candidates(reservations, machines)
+    pins = re.findall(
+        r"^tt-umd\s*==\s*([\w.+-]+)", git(checkout, "show", f"{head}:ttexalens/requirements.txt", check=False), re.M
+    )
+    directory = case / "hardware"
+    directory.mkdir(parents=True, exist_ok=True)
+    used = [int(match.group(1)) for path in directory.iterdir() if (match := re.match(r"(\d+)-", path.name))]
+    run = TriageRun(head, metal, tree, pins[0] if pins else "", directory, max(used, default=0) + 1)
+    hardware = (status.get("hardware") or {}).get("targets") or {}
+    print(f"triage run {run.number:02d} of {head[:9]} with tt-metal {metal[:9]}: {', '.join(targets)}", flush=True)
+
+    def one(target: str) -> dict[str, Any]:
+        try:
+            return triage_board(target, candidates[target], run, str((hardware.get(target) or {}).get("machine") or ""))
+        except (HardwareError, OSError, subprocess.SubprocessError) as error:
+            return {"state": "not-run", "why": str(error)}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        results = {target: result for target, result in zip(targets, pool.map(one, targets))}
+    for target, result in results.items():
+        ran = "; ".join(f"{TRIAGE_SUITES.get(n, n)} {s['text']}" for n, s in (result.get("suites") or {}).items())
+        where = f" on {result['machine']} ({result.get('board')})" if result.get("machine") else ""
+        detail = "  ".join(str(part) for part in (ran, result.get("why"), result.get("log")) if part)
+        print(f"{target}: {result['state']}{where}  {detail}")
+    print(record_triage(status, results, head, metal))
+    failing = [target for target, result in results.items() if result["state"] in ("failed", "timeout")]
+    untested = [
+        f"{HW_TITLES[target]}: {TRIAGE_REASONS.get(result['state'], result['state'])}"
+        for target, result in results.items()
+        if result["state"] not in HW_TESTED and result["state"] not in HW_NOTED
+    ]
+    if failing:
+        excerpts = ", ".join(str(results[t].get("excerpt") or results[t].get("log")) for t in failing)
+        print(
+            f"next: tt-metal's triage tests fail on {', '.join(failing)}. {RUN} count {args.case} fixes, then start "
+            f"the implementer (it reads {excerpts}), then gates, scope-check, hw-test and triage again"
+        )
+    if untested:
+        if auto(status):
+            print("auto mode: what could not run is recorded as accepted failures for the report")
+        else:
+            print(
+                "next: not run: " + "; ".join(untested) + ". Tell the developer: they free the board or run hw-test "
+                f"there (then triage again), or go on without it: {RUN} triage {args.case} --target <target> --skip "
+                '"<their words>"'
+            )
+    if not failing and not untested:
+        print("next: triage passed where it could run; put the **Triage:** line under Verification in the report")
     sys.exit(1 if failing else (2 if untested and not auto(status) else 0))
 
 
@@ -2705,6 +3411,9 @@ def cmd_commit(args: argparse.Namespace) -> None:
         die(f"the {args.role} commits only in state {WRITER_STATES[args.role]}; the case is in {status['state']}")
     if not approval_valid(status, "plan"):
         die("the design and the plan are not approved in their current version")
+    message = "\n\n".join(part.strip() for part in args.message)
+    if not re.search(r"(?im)^Co-Authored-By: .+ <.+>$", message):
+        die('end the message with your Co-Authored-By line: -m "<summary>" -m "Co-Authored-By: ...". No commit.')
     git(checkout, "add", "-A")
     staged = git(checkout, "diff", "--cached", "--name-only").splitlines()
     if not staged:
@@ -2713,13 +3422,13 @@ def cmd_commit(args: argparse.Namespace) -> None:
     foreign = [name for name in staged if name.startswith("test/") != (args.role == "test-writer")]
     foreign += [name for name in staged if docs and name.startswith(docs) and name not in foreign]
     hits = leak_hits("staged diff", added_lines(git(checkout, "diff", "--cached", "--unified=0")))
-    hits += leak_hits("commit message", args.message)
+    hits += leak_hits("commit message", message)
     if foreign or hits:
         git(checkout, "reset", "--quiet")
         if foreign:
             die(f"the {args.role} may not change: {', '.join(foreign)}. Nothing was committed.")
         die("possible internal information; nothing was committed:\n" + "\n".join(hits))
-    git(checkout, "commit", "--quiet", "-m", args.message)
+    git(checkout, "commit", "--quiet", "-m", message)
     log_event(args.case, event="commit", role=args.role, head=git(checkout, "rev-parse", "HEAD"))
     print(git(checkout, "log", "-1", "--stat", "--format=%h %s"))
     mirrored = mirror(status)
@@ -2748,7 +3457,8 @@ def pr_description(status: Status) -> str:
     if issue_number(status):
         parts += [f"Closes #{issue_number(status)}", ""]
     public, _ = public_decisions(status)
-    parts += ["## Decisions", "", decisions_markdown(public) or "None: nothing needed a decision.", ""]
+    written = found.get("Decisions", "").strip()
+    parts += ["## Decisions", "", written or decisions_markdown(public) or "None: nothing needed a decision.", ""]
     parts += ["## Changes", "", found["Changes"].strip(), ""]
     design = case / "design.md"
     facts = sections(body_of(design.read_text())).get("Hardware facts", "") if design.is_file() else ""
@@ -2936,19 +3646,31 @@ def cmd_papa_apply(args: argparse.Namespace) -> None:
         print(f"- {entry}")
 
 
-def assemble_pr(status: Status) -> None:
-    """Write pr-description.md and decisions.md; with branch_docs set, also commit the documents to the branch."""
+def pr_text_counted(text: str) -> str:
+    """pr-text.md without Sources and Decisions, which do not count toward pr_words."""
+    return re.sub(r"^## (?:Sources|Decisions)\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
+
+
+def assemble_pr(status: Status, written_decisions: bool = True) -> None:
+    """Write decisions.md and pr-description.md; with branch_docs set, also commit the documents to the branch.
+
+    The PR's decisions are the Decisions section of pr-text.md; without written_decisions, the raw log stands in."""
     case, checkout = CASES / status["id"], checkout_dir(status["id"])
     stale = [gate for gate in ("issue", "plan") if not approval_valid(status, gate)]
     if stale:
         die(f"not the approved version any more: {', '.join(gate_file(status, gate) for gate in stale)}")
+    (case / "decisions.md").write_text(decisions_document(status))
     source = case / "pr-text.md"
     text = source.read_text() if source.is_file() else ""
     problems = [] if text.startswith("# ") else ["pr-text.md starts with '# <pull request title>'"]
     found = sections(text.partition("\n")[2])
     problems += [f"pr-text.md needs a '## {name}' section" for name in PR_SECTIONS if not found.get(name, "").strip()]
-    counted = re.sub(r"^## Sources\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
-    problems += size_problems("pr-text.md", counted, LIMITS["pr_words"])
+    if written_decisions and public_decisions(status)[0] and not found.get("Decisions", "").strip():
+        problems.append(
+            f"pr-text.md needs a '## Decisions' section for the pull request, written from {case / 'decisions.md'}"
+        )
+    problems += size_problems("pr-text.md", pr_text_counted(text), LIMITS["pr_words"])
+    problems += size_problems("its Decisions section", found.get("Decisions", ""), LIMITS["pr_decisions_words"])
     if problems:
         die("pr-text.md is not ready:\n- " + "\n- ".join(problems))
     description = pr_description(status)
@@ -2960,7 +3682,6 @@ def assemble_pr(status: Status) -> None:
     if hits:
         die("possible internal information on the public surface:\n" + "\n".join(hits))
     (case / "pr-description.md").write_text(description)
-    (case / "decisions.md").write_text(decisions_document(status))
     _, held = public_decisions(status)
     print(f"PR description: {case / 'pr-description.md'}")
     print(
@@ -3076,6 +3797,9 @@ def cmd_finish(args: argparse.Namespace) -> None:
     missing, failing, _ = hardware_problems(status, checkout)
     for problem in missing + failing:
         accept(problem)
+    missing, failing, _ = metal_triage_problems(status, checkout)
+    for problem in missing + failing:
+        accept(problem)
     for hit in leak_problems(args.case, "public"):
         accept(f"possible internal information: {hit}")
     reason = args.reason or "the stages could not be completed normally"
@@ -3083,11 +3807,14 @@ def cmd_finish(args: argparse.Namespace) -> None:
     if not (case / "report.md").is_file() or report_problems(args.case, status):
         (case / "report.md").write_text(report_text)
     current = (case / "pr-text.md").read_text() if (case / "pr-text.md").is_file() else ""
-    pr_problems = size_problems("pr-text.md", current, LIMITS["pr_words"]) + leak_hits("pr-text.md", current)
-    pr_problems += [name for name in PR_SECTIONS if not sections(current.partition("\n")[2]).get(name, "").strip()]
+    pr_problems = size_problems("pr-text.md", pr_text_counted(current), LIMITS["pr_words"])
+    pr_problems += leak_hits("pr-text.md", current)
+    current_sections = sections(current.partition("\n")[2])
+    pr_problems += [name for name in PR_SECTIONS if not current_sections.get(name, "").strip()]
+    pr_problems += size_problems("Decisions", current_sections.get("Decisions", ""), LIMITS["pr_decisions_words"])
     if not current.startswith("# ") or pr_problems:
         (case / "pr-text.md").write_text(pr_text)
-    assemble_pr(status)
+    assemble_pr(status, written_decisions=False)
     status["agent_head"] = git(checkout, "rev-parse", "HEAD")
     status["approvals"]["result"] = {"hash": file_hash(case / "report.md"), "time": now(), "by": "auto"}
     status["state"] = "closed"
@@ -3188,22 +3915,88 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
     return None
 
 
+def agent_output(record: dict[str, Any]) -> Path | None:
+    """The output file named in an agent's task prompt, which starts its transcript."""
+    transcript = agent_transcript_path(record)
+    if transcript is None:
+        return None
+    try:
+        with transcript.open("rb") as stream:
+            head = stream.read(20000).decode("utf-8", "replace")
+    except OSError:
+        return None
+    match = re.search(r"Write your output to: (/[\w./-]+?\.md)", head)
+    return Path(match.group(1)) if match else None
+
+
+def stopped_midway(record: dict[str, Any]) -> bool:
+    """Whether an agent's transcript ends before its final report, as when the session that ran it ended."""
+    transcript = agent_transcript_path(record)
+    try:
+        lines = transcript.read_text(errors="replace").splitlines() if transcript else []
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("message") or {}
+        if entry.get("type") != "assistant" or not isinstance(message.get("content"), list):
+            continue
+        handback = any(block.get("name") == "SubagentHandback" for block in message["content"])
+        return not handback and message.get("stop_reason") != "end_turn"
+    return False
+
+
+STOPPED = (
+    "Your run was stopped before you finished: the session that started you ended. Continue your work from where "
+    "you stopped; your earlier tool results are above."
+)
+
+
 def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
-    """Print how to continue an earlier agent of this role if its context is small, and say whether it can be."""
+    """Print how to continue an earlier agent of this role if its context is small, and say whether it can be.
+
+    An investigator that left its findings file empty is continued at any size: it holds its facts and only writes.
+    """
     case = CASES / status["id"]
     earlier = budget_record(args.resume)
     tokens = int(earlier.get("tokens", 0)) if earlier else None
+    output = agent_output(earlier) if earlier and role == "investigator" else None
     if not earlier or earlier.get("role") != role or earlier.get("case") not in ("", status["id"]):
         why = f"no record of a {role} {args.resume} on this case, so its context size is unknown"
+    elif output and not (output.is_file() and output.stat().st_size > 0):
+        log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume, output=str(output))
+        stopped = stopped_midway(earlier)
+        first = (
+            f"{STOPPED} Then write your findings file {output} with the Write tool"
+            if stopped
+            else f"Your findings file {output} is empty, and whoever asked reads only that file, never your final "
+            "message. You have the Write tool: write the file with it now"
+        )
+        print(
+            f"continue: {args.resume}   (its findings file is empty{', and it stopped midway' if stopped else ''})\n"
+            f"message:\n{first}, in the form your role file gives, also for a partial or blocked answer. Then end "
+            "with your result block."
+        )
+        return True
     elif tokens is not None and tokens < CONTEXT["continue_under"] and earlier.get("state") == "ok":
         since = last_event_time(case, role)
         fresh = existing(case, "findings/[0-9]*.md", "review/*.md", "feedback/*.md")
-        fresh = [name for name in fresh if Path(name).stat().st_mtime > since]
+        fresh = [name for name in fresh if Path(name).stat().st_mtime > since and Path(name).stat().st_size > 0]
         log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume)
         print(
             f"continue: {args.resume}   (it holds {tokens // 1000}k tokens of context, under the limit of "
-            f"{CONTEXT['continue_under'] // 1000}k)\nmessage:\nNew files for you:\n"
+            f"{CONTEXT['continue_under'] // 1000}k)\nmessage:\n"
+            + (f"{STOPPED}\n" if stopped_midway(earlier) else "")
+            + "New files for you:\n"
             + "\n".join(f"  {name}" for name in fresh)
+            + (
+                f"\nInvestigation rounds used: {status['rounds']['investigation']} of {CONFIG['caps']['investigation']}"
+                if role == "planner"
+                else ""
+            )
         )
         return True
     else:
@@ -3214,6 +4007,8 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
 
 def cmd_spawn(args: argparse.Namespace) -> None:
     status, case, checkout = load_status(args.case), case_dir(args.case), checkout_dir(args.case)
+    if claim(status):
+        save_status(status)
     state, role = status["state"], args.role
     spawned = sum(1 for line in (case / "run.jsonl").read_text().splitlines() if '"event": "spawn"' in line)
     budget = CONFIG["caps"]["agent_calls"]
@@ -3263,10 +4058,16 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         )
         target.touch()
         output = str(target)
+        pin = tt_metal_pin(status)
         lines += [
             f"Asked by: {args.asker}",
             repository,
-            f"tt-metal checkout: {CONFIG['tt_metal'] or 'none configured'}",
+            (
+                f"tt-metal: {TT_METAL}, the pipeline's copy of tt-metal main. Read it with git at commit "
+                f"{pin['sha']} ({pin['date']}). {pin.get('note', '')}".rstrip()
+                if pin.get("sha")
+                else f"tt-metal: unavailable ({pin['error']}). Write under Unknown that tt-metal was not searched."
+            ),
         ]
         reads = [args.after] if args.after else []
     elif role == "planner":
@@ -3284,7 +4085,7 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         lines += [
             repository,
             f"Source: {status.get('source', '')}",
-            f"Investigation rounds used: {status['rounds']['triage']} of {CONFIG['caps']['triage']}",
+            f"Question rounds used: {status['rounds']['triage']} of {CONFIG['caps']['triage']}",
         ]
         reads = existing(case, "issue.source.md", "triage.md") + findings_index(case)
     elif role == "reviewer":
@@ -3328,6 +4129,8 @@ def cmd_spawn(args: argparse.Namespace) -> None:
     if reads:
         lines += ["Read:"] + [f"  {path}" for path in reads]
     lines.append(f"Write your output to: {output}")
+    if role == "investigator":
+        lines.append("Write it with the Write tool, which you have; your Bash cannot write files.")
     lines.append(
         f"Budget: {CONTEXT['max_calls'].get(role, 0)} tool calls and {CONTEXT['wrap_at'] // 1000}k tokens of context. "
         "When a tool call is refused because the budget is reached, write your output and end with RESULT: partial."
@@ -3818,8 +4621,8 @@ def budget_reason(role: str, tool: str, tool_input: dict[str, Any], record: dict
 
 
 def foreign_case(role: str, own: str, path: Path) -> str | None:
-    """Inside the pipeline's home an agent sees only its own case: its directory and its checkout."""
-    if role == "papa" or not own or not inside(path, HOME):
+    """Inside the pipeline's home an agent sees only its own case: its directory and its checkout, and tt-metal."""
+    if role == "papa" or not own or not inside(path, HOME) or inside(path, TT_METAL):
         return None
     if inside(path, CASES / own) or inside(path, CHECKOUTS / own):
         return None
@@ -3982,8 +4785,7 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
         return
     status = driving[0]
     case_id, state = status["id"], status["state"]
-    gate = next((name for name, (taken_in, _, _) in GATES.items() if taken_in == state), None)
-    if gate and CONFIG["gates"].get(gate) != "auto":
+    if gate_in(state) in kept_gates(status):
         return
     events = len((CASES / case_id / "run.jsonl").read_text().splitlines())
     fingerprint = f"{state}:{events}"
@@ -4038,7 +4840,7 @@ def guard_bash(role: str, command: str, own: str = "") -> str | None:
                 target = Path(rest[1]) if len(rest) > 1 else None
             rest = rest[2:] if rest[0] == "-C" else rest[1:]
         operators = [token for token in tokens if re.fullmatch(r"[;&|<>()]+", token)]
-        allowed = [CHECKOUTS] + ([Path(CONFIG["tt_metal"])] if CONFIG["tt_metal"] else [])
+        allowed = [CHECKOUTS, TT_METAL]
         if tokens[:1] != ["git"] or operators or not rest or rest[0] not in READONLY_GIT:
             return "the investigator runs only single read-only git commands: git -C <checkout> log|show|blame|diff|grep ..."
         if target is None or not any(inside(target, root) for root in allowed):
@@ -4139,12 +4941,14 @@ def main() -> None:
     sub.add_argument("--issue-file", help="copy an existing issue file into the case as issue.md")
     sub.add_argument("--name", help="branch name the developer asked for: <name>, or <user>/<name>")
     sub.add_argument("--mode", choices=MODES, help=f"guided or auto for this case (default {CONFIG['mode']})")
+    sub.add_argument("--keep-gate", action="append", choices=tuple(GATES), help=KEEP_GATE_HELP)
     command("fetch-issue", cmd_fetch_issue, "case", "url", help="save a public GitHub issue as issue.source.md")
     command("take-issue", cmd_take_issue, "case", help="take the issue as it is and go on to planning")
     sub = command("status", cmd_status, help="list cases, or show one case and what comes next")
     sub.add_argument("case", nargs="?")
     sub = command("mode", cmd_mode, "case", help="show the mode of a case, or switch it when the developer asks")
     sub.add_argument("mode", choices=MODES, nargs="?")
+    sub.add_argument("--keep-gate", action="append", choices=tuple(GATES), help=KEEP_GATE_HELP)
     sub = command("path", cmd_path, "case", help="allocate a numbered file in the case directory")
     sub.add_argument("kind", choices=("feedback", "findings", "review"))
     sub.add_argument("name")
@@ -4173,6 +4977,7 @@ def main() -> None:
     command("env-check", cmd_env_check, "case", help="check that the checkout is the tree that gets tested")
     command("build", cmd_build, "case", help="copy or build the native module in the checkout (can take minutes)")
     command("gates", cmd_gates, "case", help="run the static checks and the device-free tests in the checkout")
+    command("lib-docs", cmd_lib_docs, "case", help="write the lib docs with exactly the changes the case's code makes")
     sub = command("test", cmd_test, "case", help="run device-free tests; other tests are only loaded")
     sub.add_argument("names", nargs="+")
     command("cost", cmd_cost, "case", help="time and dollars of the case's current iteration so far")
@@ -4185,9 +4990,14 @@ def main() -> None:
     sub.add_argument("--dry-run", action="store_true", help="find the machines and check them; build and run nothing")
     sub.add_argument("--build-only", action="store_true", help="ship and build on the machines; run no tests")
     sub.add_argument("--skip", help="guided mode: the developer's reason to go on without the --target given, or all")
+    sub = command(
+        "triage", cmd_triage, "case", help="orchestrator only: after hw-test, run tt-metal's triage tests on its boards"
+    )
+    sub.add_argument("--target", action="append", choices=TRIAGE_TARGETS, help="run only these targets (repeat)")
+    sub.add_argument("--skip", help="guided mode: the developer's reason to go on without the --target given, or all")
     sub = command("commit", cmd_commit, "case", help="commit the checkout as test-writer or implementer")
     sub.add_argument("role", choices=tuple(WRITER_STATES))
-    sub.add_argument("-m", "--message", required=True)
+    sub.add_argument("-m", "--message", required=True, action="append", help="repeatable: one paragraph each")
     command("scope-check", cmd_scope_check, "case", help="compare the changed files with the plan's Files list")
     command("diff", cmd_diff, "case", help="write the branch diff to a file for the reviewer")
     command("pr", cmd_pr, "case", help="assemble pr-description.md and decisions.md from the case files")

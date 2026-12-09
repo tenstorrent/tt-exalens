@@ -8,7 +8,6 @@
   },
   "home": ".issue-pipeline",
   "base_ref": "origin/main",
-  "tt_metal": "",
   "branch_user": "",
   "branch_docs": "",
   "pr": {"remote": "origin", "base": "main", "repo": "", "draft": true},
@@ -38,6 +37,15 @@
     "reset": "tt-smi -r",
     "docs_target": "wormhole",
     "docs_timeout": 1800,
+    "triage": {
+      "enabled": true,
+      "changes": "^ttexalens/(?!cli_commands/)",
+      "reuse_days": 7,
+      "build_timeout": 3600,
+      "setup_timeout": 1800,
+      "merge_gate_timeout": 2700,
+      "hang_report_timeout": 1500
+    },
     "quasar_hosts": "^tensix-l-\\d+$",
     "quasar_changes": "(?i)quasar|rocket",
     "quasar": {
@@ -81,7 +89,8 @@
     "findings_words": 1200,
     "triage_words": 300,
     "report_words": 400,
-    "pr_words": 200
+    "pr_words": 200,
+    "pr_decisions_words": 150
   },
   "prices": {
     "_note": "USD per million tokens. A 5-minute cache write costs 1.25 x input, a 1-hour write 2 x input; fast mode doubles all",

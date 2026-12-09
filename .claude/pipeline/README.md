@@ -25,7 +25,7 @@ The documents written for you are short, and the script refuses them over their 
 | `design.md` | A | What the change achieves, the API it changes, the modules and classes it adds, the sources of the hardware facts it changes | 300 words, not counting "Hardware facts" |
 | `report.md` | B | What changed, how it was verified, what the review found | 400 words |
 | `decisions.md` | | Every question the run answered itself, with the decision and the file it came from | |
-| `pr-description.md` | | The pull request: `Closes #<issue>`, the decisions, the changes, the sources, the verification | |
+| `pr-description.md` | | The pull request: `Closes #<issue>`, the decisions a reviewer needs, the changes, the sources, the verification | |
 
 `issue.md` is the issue as it was filed, unchanged. The working detail is in `plan.md` (files, steps, test spec), which you do not have to read. The approval of the design also covers the plan as it stood at that moment: neither can change afterwards without a new Gate A.
 
@@ -51,7 +51,7 @@ There is one review round per iteration: implementation, review, then the commen
 After the review round, the orchestrator runs the case's tests on your reservations with `.claude/pipeline/run hw-test <case>`. `.claude/pipeline/run hw-list` shows what it would use.
 
 - **Machines.** `ird list` and `ird list-machines`, through `ssh yyz-ird` (`hardware.ird_host`), give your reservations and their architectures. It takes one Wormhole and one Blackhole reservation. When the change touches Quasar, it also takes the tensix reservation this session runs on. A change touches Quasar when a changed path or an added line names Quasar or Rocket, or when the plan lists `quasar`. Quasar runs on the emulator, or on the simulator when the emulator cannot run: no build, no answer from the submit host, or no connection within 15 minutes.
-- **Tests.** The plan's `Hardware tests:` line, otherwise the device test modules the branch changes, with NOC0 and NOC1 on boards and NOC0 on Quasar.
+- **Tests.** The plan's `Hardware tests:` line, otherwise the device test modules the branch changes, with NOC0 and NOC1 on boards and NOC0 on Quasar. Before a run, each name is loaded in the case checkout: a `@parameterized_class` base, or a test named on it, runs as the classes generated from it, and a name that does not load or holds no tests is refused without using a run.
 - **Commands.** CLI commands get no unit tests. For each command the branch changes (or the plan's `Hardware commands:` line names), the Wormhole run starts the app with every example in the command's docstring, through the docs generator as `make docs` does, and checks that each example produced output in the generated section.
 - **Missing reservations.** A target without a reservation (or a tensix reservation on another host) is noted in the report line and skipped. Nobody is asked, in either mode.
 - **Boards.** It sends the committed branch over ssh as a git bundle. It builds it in `/localdev/<user>/issue-pipeline` on the machine, with a venv of its own there.
@@ -63,6 +63,8 @@ After the review round, the orchestrator runs the case's tests on your reservati
   - The case keeps the latest result of each target, with the commit it tested. A run that a role asks for, with other tests, does not count.
   - When a reserved machine cannot be used (busy, unreachable, the build failed there, the board hung), a guided run asks you to free or fix it; auto mode records it as an accepted failure.
   - `advance report_ready` wants every target the case needs run on the current commit, or noted as not reserved. In guided mode you can go on without a target: `hw-test <case> --target <target> --skip "<reason>"`, or without `--target` for all of them.
+
+**tt-metal's triage tests.** When the branch changes code tt-metal uses (anything under `ttexalens/` except `cli_commands/`, `hardware.triage.changes`), the orchestrator also runs `.claude/pipeline/run triage <case>` after `hw-test`. It runs tt-metal's merge-gate triage suite and its hang report test on the Wormhole and Blackhole boards where `hw-test` built the case's commit, with that build of tt-exalens and its tt-umd first on `PYTHONPATH`. tt-metal itself is built on this host at the case's tt-metal commit, with its tests, under `.issue-pipeline/triage/` (about 10 minutes and 8 GB), reused for `reuse_days`, and copied once to each board with its Python environment. The report gets a `**Triage:**` line, and `advance report_ready` wants a result for the current commit, like hardware; `triage <case> --skip "<reason>"` goes on without it in guided mode.
 
 Up to 4 runs per iteration (`caps.hw_runs`). `--dry-run` finds and checks the machines without building. `--build-only` ships and builds without running tests. The settings are under `hardware` in `config.json`.
 
@@ -82,11 +84,11 @@ Auto mode runs until the case is closed, its draft pull request is open and papa
 
 - **The verdict is always `full`.** Auto mode builds every issue, also one that only hardware can verify. The report says what was not verified.
 - **Gates.** The script takes a gate when its checks pass, and records the approval as made by `auto`.
-- **Decisions instead of questions.** Every crucial question that guided mode would ask you is answered with the recommendation and recorded as a `- **Question:** ... **Decision:** ...` bullet in the file of the role that decided. `decisions.md` and the pull request list them all, so you can review the decisions instead of the whole change.
+- **Decisions instead of questions.** Every crucial question that guided mode would ask you is answered with the recommendation and recorded as a `- **Question:** ... **Decision:** ...` bullet in the file of the role that decided. `decisions.md` lists them all, so you can review the decisions instead of the whole change. The pull request carries the ones a reviewer needs, which the orchestrator writes in `pr-text.md` from `decisions.md`.
 - **No stops.** Every refusal of the script names what auto mode does instead. A role that cannot decide is told to decide and record its decision. Checks that still fail after three fixes (`caps.fixes`), a checkout that cannot be built, and an agent budget that is used up are listed in the report as accepted failures, and the run goes on. Once code is on the branch, `run finish <case>` closes the case with what exists.
 - **Enforced by hooks.** While the case is open, or its pull request and papa's run are still to do, and no pipeline agent or command runs, a Stop hook in `/resolve-issue` and `/fix-ci` sends the session back to work with the next step, up to `auto_stop_limit` reminders without progress. Questions to you are refused.
 
-Start it with `/resolve-issue <issue link> --auto`. For every new case, set `"mode": "auto"` in `config.json`. A gate you set to `"user"` under `gates` still waits for you.
+Start it with `/resolve-issue <issue link> --auto`. For every new case, set `"mode": "auto"` in `config.json`. A gate you set to `"user"` under `gates` still waits for you. `--auto-b` keeps Gate B for one case (`run mode <case> auto --keep-gate result`): the run asks nothing, takes Gate A, writes the report and the pull request description, and waits for your approval at Gate B.
 
 Three things auto mode cannot take over: Claude Code's permission prompts (run the session in a permission mode that does not prompt), an API error that ends the turn (`/resolve-issue --resume <case>` continues), and an issue link that cannot be fetched. It does not reserve machines either: a target without a reservation is listed in the report as not tested.
 
@@ -98,7 +100,7 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 | Triager | `.claude/agents/triager.md` | subagent | `sonnet` | read, write `triage.md` |
 | Investigator | `.claude/agents/investigator.md` | subagent | `sonnet` | read, search, read-only git, Glean |
 | Planner | `.claude/agents/planner.md` | subagent | `fable` | read, write `design.md` and `plan.md` |
-| Reviewer | `.claude/agents/reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `sonnet` | read, write its review |
+| Reviewer | `.claude/agents/reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read, write its review |
 | Test writer | `.claude/agents/test-writer.md` | subagent | `opus` | read, search, edit `test/`, run checks |
 | Implementer | `.claude/agents/implementer.md`, on top of `AGENTS.md` | subagent | `opus` | read, search, edit outside `test/`, run checks |
 | Papa | `.claude/agents/papa.md` | subagent | your session's | read, search, write proposals; `papa-apply` applies them |
@@ -109,7 +111,7 @@ Rules shared by all roles are in `CONSTITUTION.md` in this directory. To change 
 
 **Facts.** Only the investigator searches the code, its history and Glean. Only the triager, the planner and the reviewer may ask it, and the orchestrator carries their questions. `run spawn` refuses any other requester. The planner and the reviewer have no search tools. The test writer and the implementer work in the code they change and report a missing fact as a gap in the plan.
 
-**Glean.** The investigator uses the MCP server named `glean_default`, through `search`, `code_search` and `read_document` only. If your server has another name, change the `mcp__glean_default__*` entries in `investigator.md`. Without Glean the investigator still works and says so in its findings.
+**Glean.** The investigator uses Glean through `search`, `code_search` and `read_document` only, from the MCP server named `glean_default` or from the claude.ai Glean connector (`claude_ai_Glean`), whichever your session has. For a server with another name, add its `mcp__<name>__*` tools to the `tools` line and to the hook's `matcher` in `investigator.md`. Without Glean the investigator still works and says so in its findings.
 
 ## Models
 
@@ -127,7 +129,7 @@ No agent's context may exceed 500k tokens. The pipeline keeps it far below that 
 2. **A budget per agent.** A hook measures an agent's context before each tool call. At 350k tokens, or at the role's tool-call limit, it may only write its output: it returns `RESULT: partial` and a fresh agent continues from the file. At 450k every tool call is refused. An agent is continued only while it holds less than 200k tokens. Otherwise a fresh one starts from the files.
 3. **Compaction as the last line.** Each agent file sets `autoCompactWindow: 500000`, so Claude Code compacts an agent that would still reach the cap.
 
-Your own session is the orchestrator, and the pipeline refuses to start a role from a session that holds more than 500k tokens. Run `/autocompact 500k` once, so that your sessions compact themselves at the cap: the case state is in files, and the orchestrator re-reads it afterwards. A lower effort level also keeps a session small, because the model's own reasoning stays in its context. Starting each issue in a new session helps too.
+Your own session is the orchestrator, and the pipeline refuses to start a role from a session that holds more than 500k tokens. One Claude Code process drives a case: the script records it, and while it runs, commands from another process (a second window, or a restarted session whose old process is still alive) are refused. Run `/autocompact 500k` once, so that your sessions compact themselves at the cap: the case state is in files, and the orchestrator re-reads it afterwards. A lower effort level also keeps a session small, because the model's own reasoning stays in its context. Starting each issue in a new session helps too.
 
 `status` lists the largest agent contexts of a case and the size of the current session.
 
@@ -140,6 +142,8 @@ Runtime data is in `.issue-pipeline/` at the repository root. The directory igno
                            review/, tests.md, impl-report.md, gates/, hardware/, report.md, pr-text.md,
                            pr-description.md, decisions.md, pr-link.txt, outcome.md, run.jsonl
       checkouts/<case>/    a clone of the base history only, without a remote, on the case branch
+      tt-metal.git/        tt-metal's main for the investigator: the latest commit only, no history or working tree;
+                           refs/cases/<case> pins the commit each case reads
       hardware/            local/: the checkout this host builds for Quasar runs; machines.txt: machine names the
                            leak scan looks for
       ledger.jsonl         one line per resolved issue: time and cost
@@ -149,7 +153,9 @@ Runtime data is in `.issue-pipeline/` at the repository root. The directory igno
 
 The clone starts from `base_ref` in `config.json`. Type checks and tests need the native module there: `run provision <case>` copies it from your working tree when the native sources match, and otherwise you run `make` in the checkout.
 
-`config.json` also holds the loop caps, the tests that run without a device, the leak patterns that are safe to publish, and the optional path of a local tt-metal checkout for the investigator.
+For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-metal's main from GitHub into `tt-metal.git` and pins that commit for the case, so every investigator of the case reads the same tt-metal. The first fetch downloads about 250 MB; later ones fetch only what changed. If a fetch fails, the case uses the copy an earlier case fetched, and without any copy the investigator says that tt-metal was not searched. Nothing needs setting up.
+
+`config.json` also holds the loop caps, the tests that run without a device and the leak patterns that are safe to publish.
 
 ## Checks
 
@@ -160,17 +166,18 @@ The clone starts from `base_ref` in `config.json`. Type checks and tests need th
 | `take-issue` | an issue from GitHub is triaged first; the issue is taken as it was filed |
 | `validate-design` | before Gate A: `design.md` and `plan.md`, their limits, internal information in the design |
 | `spawn` | before any role starts: right state, approved design, allowed requester, budget, session size |
-| `commit` | the test writer commits only `test/`, the implementer never `test/` |
+| `commit` | the test writer commits only `test/`, the implementer never `test/`; the message ends with a `Co-Authored-By` line |
 | `gates` | pre-commit, mypy, basedpyright, lib docs, device-free tests, on the committed state |
 | `scope-check` | changed files against the plan's `## Files` list |
 | `pr` | assembles the PR description and `decisions.md`, scans the pull request for internal information |
 | `open-pr` | pushes the branch without force; opens a draft pull request, or prints a link that opens one |
 | `papa-apply` | applies papa's patches to the role files; leaves every other patch for you |
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
+| `triage` | after `hw-test`: tt-metal's triage tests with the case's commit, when the branch changes code tt-metal uses. Only the orchestrator runs it |
 | `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
-| `guard` | a hook in each agent file and command file: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check` and `status` |
+| `guard` | a hook in each agent file and command file: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
 | `guard-stop` | a Stop hook in the command files: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
-| `build`, `finish` | copy or build the native module in the checkout; close an auto-mode case with the code that exists |
+| `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
 
 The hooks run only in a trusted workspace. To avoid a permission prompt per check, allow `Bash(.claude/pipeline/run *)` in `.claude/settings.local.json`.
 
