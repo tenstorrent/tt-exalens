@@ -363,6 +363,15 @@ def load_status(case_id: str) -> Status:
     status: Status = json.loads((case_dir(case_id) / "status.json").read_text())
     for name in ROUNDS:
         status["rounds"].setdefault(name, 0)
+    misplaced = status.get("triage")
+    if isinstance(misplaced, dict) and "targets" in misplaced and "verdict" not in misplaced:
+        # 2026-12-09: a tt-metal triage run was recorded under the issue triage's key; move it, restore the verdict
+        status["metal_triage"] = status.pop("triage")
+        verdict, problems = triage_problems(case_id)
+        if not problems:
+            path = case_dir(case_id) / "triage.md"
+            status["triage"] = {"verdict": verdict, "hash": file_hash(path), "time": now()}
+        save_status(status)
     return status
 
 
@@ -856,9 +865,9 @@ def report_problems(case_id: str, status: Status | None = None) -> list[str]:
     hardware = status.get("hardware") or {}
     if hardware.get("iteration") == status["iteration"] and "**Hardware:**" not in text:
         problems.append(f"report.md: add this line under '## Verification': {hardware['line']}")
-    triage = status.get("triage") or {}
-    if triage.get("iteration") == status["iteration"] and "**Triage:**" not in text:
-        problems.append(f"report.md: add this line under '## Verification': {triage['line']}")
+    metal = status.get("metal_triage") or {}
+    if metal.get("iteration") == status["iteration"] and "**Triage:**" not in text:
+        problems.append(f"report.md: add this line under '## Verification': {metal['line']}")
     counted = re.sub(r"^## Decisions\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
     return problems + size_problems("report.md", counted, LIMITS["report_words"])
 
@@ -1499,6 +1508,14 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
         if (verdict in TRIAGE_PROCEED) != (target == "shaping"):
             go = "shaping" if verdict in TRIAGE_PROCEED else "rejected"
             die(f"the triage verdict is {verdict}: {RUN} advance {case_id} {go}")
+        if target == "rejected" and not status["rounds"]["triage"] and role_runs(case_id, "triager") < 2:
+            die(
+                f"the triager returned {verdict} without asking the investigator anything, and a case is rejected "
+                f"only after its round of questions. Continue the triager once ({RUN} spawn {case_id} triager --resume "
+                "<its agent id>) with the message spawn prints, followed by: 'You asked the investigator nothing. Ask "
+                "the questions that decide the verdict now (RESULT: needs-facts), then decide from the findings.' A "
+                "second verdict without questions is accepted."
+            )
         status["triage"] = {"verdict": verdict, "hash": file_hash(case / "triage.md"), "time": now()}
     if target == "planning":
         if current == "issue_ready":
@@ -1722,6 +1739,13 @@ def last_role_event(case_id: str, role: str) -> dict[str, Any] | None:
         if entry.get("role") == role and entry.get("event") in ("spawn", "continue", "return"):
             last = entry
     return last
+
+
+def role_runs(case_id: str, role: str) -> int:
+    """How often the role was started or continued in this case."""
+    lines = (CASES / case_id / "run.jsonl").read_text().splitlines()
+    events = [json.loads(line) for line in lines]
+    return sum(1 for entry in events if entry.get("role") == role and entry.get("event") in ("spawn", "continue"))
 
 
 def cmd_count(args: argparse.Namespace) -> None:
@@ -3287,15 +3311,15 @@ def triage_line(record: dict[str, Any]) -> str:
 
 def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, metal: str) -> str:
     """Merge a triage run into the case's record, the latest result per target with the commit it checked."""
-    record = status.get("triage") or {}
+    record = status.get("metal_triage") or {}
     earlier = record.get("targets") if record.get("iteration") == status["iteration"] else None
     merged = dict(earlier) if isinstance(earlier, dict) else {}
     merged.update(
         {target: {**result, "sha": sha, "tt_metal": metal, "time": now()} for target, result in results.items()}
     )
     ordered = {target: merged[target] for target in TRIAGE_TARGETS if target in merged}
-    status["triage"] = {"iteration": status["iteration"], "targets": ordered, "time": now()}
-    status["triage"]["line"] = triage_line(status["triage"])
+    status["metal_triage"] = {"iteration": status["iteration"], "targets": ordered, "time": now()}
+    status["metal_triage"]["line"] = triage_line(status["metal_triage"])
     accepted = [problem for problem in status.get("accepted") or [] if not problem.startswith("triage: ")]
     if auto(status):
         accepted += [
@@ -3309,14 +3333,14 @@ def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, 
     log_event(
         status["id"], event="triage", sha=sha, tt_metal=metal, targets={t: r["state"] for t, r in results.items()}
     )
-    return str(status["triage"]["line"])
+    return str(status["metal_triage"]["line"])
 
 
 def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], list[str], list[str]]:
     """Like hardware_problems, for tt-metal's triage tests, when the branch changes code tt-metal uses."""
     if not triage_needed(status, checkout, git(checkout, "rev-parse", "HEAD")):
         return [], [], []
-    record = status.get("triage") or {}
+    record = status.get("metal_triage") or {}
     results: dict[str, Any] = (record.get("targets") or {}) if record.get("iteration") == status["iteration"] else {}
     missing, failing, untested = [], [], []
     for target in TRIAGE_TARGETS:

@@ -54,7 +54,7 @@ The issue is taken as it was filed: nobody rewrites it, and there is no issue ga
 
 - **A GitHub issue** (a link): run `.claude/pipeline/run new-case <slug>` with a slug of three to five words (add `--mode auto` for auto mode and `--name <branch>` if the developer named a branch), then `fetch-issue <case> <link>` and `advance <case> triage`. Start the triager without counting anything. If it returns `needs-facts`, carry its questions once, as in "Carrying questions". Then:
   - `feature` or `bug-confirmed`: run `.claude/pipeline/run take-issue <case>`. It copies the issue as it is into `issue.md` and names the branch from its title. Go on with stage 1.
-  - `bug-unconfirmed` or `bug-fixed`: run `advance <case> rejected`. The case stops there, in auto mode too. Tell the developer the verdict, the reason and the "To confirm" commands from `triage.md`.
+  - `bug-unconfirmed` or `bug-fixed`: run `advance <case> rejected`. If it refuses because the triager asked nothing, continue the triager once as the refusal says, carry its questions, and take its new verdict. The case stops there, in auto mode too. Tell the developer the verdict, the reason and the "To confirm" commands from `triage.md`.
 - **An issue file:** run `.claude/pipeline/run new-case <slug> --issue-file <path>`, then `take-issue <case>`. The file is taken as it is.
 - **A case id** in state `issue_ready`: begin with stage 1.
 - **`--resume <case>`,** or a case in any later state: run `status` and continue from the line `next:`.
@@ -287,6 +287,7 @@ For a `plan-only` case write only Outcome: what the design proposes, what was no
 
 ## Changelog
 
+- 2026-12-09: a case is rejected at triage only after the triager's round of questions; the script refuses a rejection without one, once.
 - 2026-12-09: a branch that changes code tt-metal uses runs tt-metal's triage tests with `triage` after `hw-test`; its `**Triage:**` line goes into the report and the pull request.
 - 2026-12-10: after the critique the planner is continued for respond-or-justify findings too, which in auto mode reached nobody.
 - 2026-12-09: a triage round is counted only after the triager returns `needs-facts`; counting it before the triager started made its prompt say "1 of 1", and it asked nothing.

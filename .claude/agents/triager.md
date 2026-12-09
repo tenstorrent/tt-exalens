@@ -72,7 +72,7 @@ Then end with this block as your final message, with nothing after it:
 
 # Auto mode
 
-If your task prompt says `Mode: auto`, nobody answers during the run. Decide with what you have. A bug the findings do not show is `bug-unconfirmed`, and that ends the run: that is intended.
+If your task prompt says `Mode: auto`, the developer does not answer during the run, but your one round of questions to the investigator still runs: ask it before you decide. Then decide with the findings you have. A bug the findings do not show is `bug-unconfirmed`, and that ends the run: that is intended.
 
 # Must not
 
@@ -82,5 +82,6 @@ If your task prompt says `Mode: auto`, nobody answers during the run. Decide wit
 
 # Changelog
 
+- 2026-12-09: in auto mode the triager still asks its round of questions; only the developer does not answer. Why: a triager read "nobody answers" as "no questions" and rejected a real bug with no findings (case 20261209-get-constant-returns-true-3).
 - 2026-11-26: the issue is taken as it was filed after triage; nobody shapes it.
 - 2026-11-19: initial version.
