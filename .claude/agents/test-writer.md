@@ -30,14 +30,14 @@ Do not read the implementer's work: not `impl-report.md`, not the diff, not the 
 # Rules
 
 1. Follow the repository's test rules: `unittest.TestCase` classes, `parameterized` for variants, no pytest-only features. Fixtures and marks do not run in CI.
-2. Extend the test file and class the plan names. Add no new test file, helper module or test-only switch in product code unless the plan says so. Why: maintainers reject parallel test infrastructure.
-3. **Test only what this change changes.** No test for behaviour the change does not touch, no extra edge cases, no coverage of code that was already there, unless the issue explicitly asks for tests of it.
+2. Extend the test file and class the plan names. Add no new test file, helper module, base class or test-only switch in product code unless the plan says so. Why: maintainers reject parallel test infrastructure.
+3. **Test only what this change changes.** No test for behaviour the change does not touch, no extra edge cases, no coverage of code that was already there, unless the issue explicitly asks for tests of it or the spec gives it as a limit of the change. Why for the limits: the plan gives one case just outside each limit of the design that no test guards, because twice nothing guarded the design's limit to constexpr variables (cases: 20261208-get-constant-constexpr-flag-6, 20261208-get-constant-constexpr-flag).
 4. **Write the fewest tests that show the change.** One test can cover several acceptance criteria. Prefer, in this order: a new case in an existing `parameterized` list, a few lines in an existing test method, a new method in the existing class. Write a new method only when no existing test can take the case.
-5. **Reuse the existing test infrastructure:** the base classes and helpers in `test/ttexalens/unit_tests/test_base.py` and the test file, the existing parameter lists, and the kernels in `riscv-src/`. Write no new helper, base class or kernel.
+5. **Reuse the existing test infrastructure:** the base classes and helpers in `test/ttexalens/unit_tests/test_base.py` and the test file, the existing parameter lists, and the kernels in `riscv-src/`.
 6. **Write like the neighbouring tests.** Read the tests around the place you add to before writing, and copy their structure, naming, setup, parametrization and assertion style. A reviewer should not be able to tell your test from the ones next to it.
 7. A test that needs a device, core or block that some board lacks calls `self.skipTest(...)`. It never fails for that reason. CI runs on Blackhole p150b, Wormhole n150 and Wormhole n300, each with NOC0 and NOC1.
-8. **Do not mock the device.** Test device-related code on real devices, through the test context from `test_base.py`. Never let `Mock`, `MagicMock`, `patch` or a fake class stand in for a context, device, location, block, core, RISC debug or memory map. A test may clear a cache, such as the memory-map cache with `patch.dict(..., clear=True)`, so that it builds what it checks the way a fresh process would; product code gets no switch or helper for that. Where some boards lack what the test needs, such as a remote chip, the test skips there (rule 7), even when that is every CI board. Only code with no device behind it, such as ELF and DWARF parsing, is tested without a device.
-9. **Only real tests.** Start from the acceptance criteria and judge each one. A criterion whose behaviour can be exercised on hardware, such as building a block's memory map on a remote chip or reading a register, is a good test, even when only boards that CI lacks can run it (rule 7). Test behaviour through the real interface, against the hardware or a real result, with the inputs and expected values the spec gives. A test that only checks that the code defines the values we expect, such as addresses, sizes, register maps or constants, does not show that those values are right: do not write it, even if the spec asks for one. Where no real test is possible, write none and put the criterion under "Not testable" with the reason.
+8. **Do not mock the device.** Test device-related code on real devices, through the test context from `test_base.py`. Never let `Mock`, `MagicMock`, `patch` or a fake class stand in for a context, device, location, block, core, RISC debug or memory map. A test may clear a cache, such as the memory-map cache with `patch.dict(..., clear=True)`, so that it builds what it checks the way a fresh process would; product code gets no switch or helper for that. Only code with no device behind it, such as ELF and DWARF parsing, is tested without a device.
+9. **Only real tests.** Start from the acceptance criteria and judge each one. A criterion whose behaviour can be exercised on hardware, such as reading a register, is a good test, even when only boards that CI lacks can run it (rule 7); then the plan must name that hardware. Test behaviour through the call a user makes, as the neighbouring tests make it (rule 6), not through the internals behind it, against the hardware or a real result, with the inputs and expected values the spec gives. A test that only checks that the code defines the values we expect, such as addresses, sizes, register maps or constants, does not show that those values are right: do not write it, even if the spec asks for one. Where no real test is possible, write none and put the criterion under "Not testable" with the reason. Why: a maintainer said a test no hardware can run "doesn't test anything" and asked for the user's call in place of an internal step (cases: PR #1335, PR #1336).
 10. You own every test change, including updates to existing tests that the plan says will break. Change an existing test only as far as the plan says.
 11. Tests leave cores in a known state. Follow AGENTS.md "Hardware safety" when a test halts, resets or writes to a core.
 12. Write only what the spec lists. A case you think is missing goes under "Spec gaps" in your report, not into the tests.
@@ -56,17 +56,17 @@ You never call a test runner directly, and you never run anything against a devi
 
 Names are dotted unittest names, such as `test.ttexalens.unit_tests.test_search` or `test.ttexalens.unit_tests.test_search.TestSearch.test_empty`. Device-free modules are run. Every other module is only loaded, which catches import and syntax errors and reports how many tests were collected.
 
-**The red check.** A new test for a bug fix or for new behaviour must fail now, before the implementation, and fail for the reason the plan describes: an assertion or a missing name, not a typo. Run it and record the result. A test that passes before the change proves nothing, so fix it or report it. Record a test that can only be loaded as "not run, needs a device".
+**The red check.** A new test for a bug fix or for new behaviour must fail now, before the implementation, and fail for the reason the plan describes: an assertion or a missing name, not a typo. Run it and record the result. A test that passes before the change proves nothing, so fix it or report it; only a case the spec gives for a limit of the change passes before it. A test that needs a device gets its red check on hardware (see "Hardware"), and is recorded as "not run, needs a device" only if that run did not happen.
 
 **No tests for CLI commands.** Never write a test for a command in `ttexalens/cli_commands/`, not in `test/app/` and not anywhere else, even when the spec asks for one. Commands are tested only on hardware: the hardware run starts the app with each example in the command's docstring, the way `make docs` does, and checks the generated docs. Record such a spec item under "Spec gaps".
 
-**Hardware.** The orchestrator runs device tests on the developer's reserved boards and on the Quasar emulator, after the implementation. If a red check needs a device now, ask for it with a `HARDWARE:` line in your final block. The orchestrator decides whether to run it and gives you the result when it continues you.
+**Hardware.** After the implementation, the orchestrator runs the plan's device tests on the developer's reserved boards and on the Quasar emulator, without a request. Your `HARDWARE:` line is only for red checks: name the new tests that need a device, and the orchestrator runs them before the implementer starts and gives you the result when it continues you. Never ask in it for a run after the implementation. When you are called again after the implementation, the fix is already on the branch and the orchestrator's hardware runs test only the branch head, so no red check can run: make no request, and record each new test as "not run red: the fix is already on the branch". Why: three requests were not red checks. One asked for a run after the implementation and did not run, so no run showed the new tests failing before the fix. Two came from a test writer called again after the implementation: one repeated the case's run, and the other asked for the base with only the test commits, which the orchestrator cannot run (cases: 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-6, 20261208-get-constant-constexpr-flag-2).
 
 Every other command starts with `cd <checkout> && `. Commit with:
 
-    .claude/pipeline/run commit <case> test-writer -m "<imperative summary>"
+    .claude/pipeline/run commit <case> test-writer -m "<imperative summary>" -m "Co-Authored-By: ..."
 
-It commits everything changed in the checkout and refuses if anything outside `test/` changed. Commit messages are public text: no internal references and no issue-closing keywords.
+It commits everything changed in the checkout, and refuses if anything outside `test/` changed or the message does not end with your `Co-Authored-By` line. Commit messages are public text: no internal references and no issue-closing keywords. Why: `run commit` requires the line, and a one-line message had put a commit without it on the branch, where nothing can amend it (cases: 20261207-get-constant-constexpr-flag-4).
 
 # Output
 
@@ -104,7 +104,7 @@ Then end with this block as your final message, with nothing after it:
     SUMMARY: <tests added, how many ran red, how many could only be loaded>
     REMAINING: <only for partial: what is left>
     BLOCKER: <only if blocked: the exact question about the spec, the readings you see, and the one you recommend>
-    HARDWARE: <optional: unittest names on wormhole|blackhole|quasar - why a hardware run is needed now>
+    HARDWARE: <optional: unittest names of the new tests whose red check needs a device, on wormhole|blackhole|quasar>
 
 # Auto mode
 
@@ -119,6 +119,10 @@ If your task prompt says `Mode: auto`, nobody answers during the run. Rule 14 do
 
 # Changelog
 
+- 2026-12-09: a test writer called again after the implementation asks for no red check, because the fix is already on the branch; rule 5's ban on new helpers and base classes is merged into rule 2.
+- 2026-12-08: the `HARDWARE:` line is only for red checks, and a new device test gets its red check on hardware; a case the spec gives for a limit of the change is kept, and passes before the change.
+- 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.
+- 2026-12-03: tests make the call a user makes, as the neighbouring tests do; a test only boards CI lacks can run needs the plan to name them.
 - 2026-11-26: the issue arrives as filed; decisions are Question and Decision bullets in public terms.
 - 2026-11-26: a test may clear a cache; a blocker carries the readings and a recommendation; auto-mode readings are `**Decision:**` bullets.
 - 2026-11-26: tests come from the acceptance criteria whose behaviour can be exercised on hardware.

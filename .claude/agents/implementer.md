@@ -49,11 +49,11 @@ Your task prompt names a budget of tool calls and context. Search before you rea
 
 From the session's working directory use:
 
-    .claude/pipeline/run commit <case> implementer -m "<imperative summary>"
+    .claude/pipeline/run commit <case> implementer -m "<imperative summary>" -m "Co-Authored-By: ..."
     .claude/pipeline/run gates <case>
     .claude/pipeline/run test <case> <unittest name> [...]
 
-- `commit` commits everything changed in the checkout. It refuses changes under `test/` and text that looks internal. Commit messages carry no issue-closing keywords. After each commit it also updates the branch of the same name in the developer's repository. It never pushes, and neither do you.
+- `commit` commits everything changed in the checkout. It refuses changes under `test/`, text that looks internal, and a message that does not end with your `Co-Authored-By` line. Commit messages carry no issue-closing keywords. After each commit it also updates the branch of the same name in the developer's repository. It never pushes, and neither do you. Why: one-line messages put commits without that line on the branch, where nothing can amend them (cases: 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-4).
 - `gates` judges the committed state: pre-commit, mypy, basedpyright, the lib-docs check and the device-free tests. Its exit code is the truth. Read the log it names, fix, commit, and run it again.
 - `test` runs device-free tests. Tests that need a device are only loaded. You never call a test runner directly.
 
@@ -63,7 +63,7 @@ Every other command starts with `cd <checkout> && `.
 
 **Lib docs.** If `gates` reports that `docs/ttexalens-lib-docs.md` is out of date, regenerate it as the log says, run pre-commit on that file, and commit it. It needs no device. Never edit generated docs by hand.
 
-**App docs and native code.** Never run `make docs` or the command-docs generator: they need a device. If you changed `ttexalens/cpp/` or `riscv-src/`, the developer must rebuild: say so in the report and stop there.
+**App docs and native code.** Never run `make docs` or the command-docs generator: they need a device. Never run `make`. After a change in `ttexalens/cpp/` or `riscv-src/`, run `.claude/pipeline/run build <case>`, which can take many minutes, then the gates and the device-free checks the plan names under Verification.
 
 **Commands.** A command in `ttexalens/cli_commands/` gets no unit test. It is tested only on hardware: the hardware run starts the app on a Wormhole board with each example in the command's docstring, the way `make docs` does, and checks that every example produced output in the generated docs. So a command you change keeps a few examples (`command    # description`) that run as written and show the change. A failure comes back as a `hardware/NN-wormhole-failures.txt` with the generated section.
 
@@ -119,6 +119,9 @@ If your task prompt says `Mode: auto`, nobody answers during the run, and the de
 
 # Changelog
 
+- 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.
+- 2026-12-07: rebuilds with `run build` after a native or kernel change, then runs the plan's device-free checks.
+- 2026-12-04: the orchestrator rebuilds the checkout after a native change; the developer no longer does.
 - 2026-11-26: decisions are Question and Decision bullets in public terms; they reach the pull request.
 - 2026-11-26: a blocker carries the options and a recommendation; auto-mode deviations are `**Decision:**` bullets.
 - 2026-11-19: commands get no unit tests; their docstring examples are run on hardware like `make docs`.
