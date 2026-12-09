@@ -3031,6 +3031,8 @@ TRIAGE_REASONS = {
     "setup-failed": "tt-metal could not be set up",
     "no-hw-run": "the board holds no hardware run of this commit",
 }
+# a hang can be the change's fault, also when the board does not come back: these go to the implementer
+TRIAGE_FAILING = ("failed", "timeout", "wedged")
 # Bash run on the board after hw-test built the case's commit there; tt-metal arrives on stdin when @SEND@ is set.
 TRIAGE_REMOTE = (
     HOLDERS
@@ -3210,7 +3212,7 @@ def judge_triage(log: Path, code: int) -> dict[str, Any]:
     else:
         state, why = ("failed" if failing else "passed"), ""
     result: dict[str, Any] = {"state": state, "why": why, "suites": suites, "log": str(log)}
-    if failing and state in ("failed", "timeout"):
+    if failing and state in TRIAGE_FAILING:
         result["excerpt"] = write_excerpt(log, failing)
     return result
 
@@ -3292,8 +3294,10 @@ def triage_line(record: dict[str, Any]) -> str:
     parts = []
     for target, result in record["targets"].items():
         title = HW_TITLES[target] + (f" {result['board']}" if result.get("board") else "")
-        if result["state"] in HW_TESTED:
+        if result["state"] in HW_TESTED or result["state"] == "wedged":
             ran = [f"{TRIAGE_SUITES.get(name, name)} {suite['text']}" for name, suite in result["suites"].items()]
+            if result["state"] == "wedged":
+                ran.append("the board did not come back after the hang")
             parts.append(f"{title}: {'; '.join(ran) or result['state']}")
         elif result["state"] == "skipped":
             parts.append(f"{title}: not run; the developer decided: {result.get('why')}")
@@ -3337,7 +3341,7 @@ def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], li
         result, title = results.get(target) or {}, HW_TITLES[target]
         if not covers(status, checkout, str(result.get("sha") or "")):
             missing.append(f"no tt-metal triage run of the current commit on {title}")
-        elif result["state"] in ("failed", "timeout"):
+        elif result["state"] in TRIAGE_FAILING:
             failing.append(f"tt-metal's triage tests fail on {title}: {result.get('excerpt') or result.get('log')}")
     return missing, failing
 
@@ -3396,11 +3400,11 @@ def cmd_triage(args: argparse.Namespace) -> None:
         detail = "  ".join(str(part) for part in (ran, result.get("why"), result.get("log")) if part)
         print(f"{target}: {result['state']}{where}  {detail}")
     print(record_triage(status, results, head, metal))
-    failing = [target for target, result in results.items() if result["state"] in ("failed", "timeout")]
+    failing = [target for target, result in results.items() if result["state"] in TRIAGE_FAILING]
     untested = [
         f"{HW_TITLES[target]}: {TRIAGE_REASONS.get(result['state'], result['state'])}"
         for target, result in results.items()
-        if result["state"] not in HW_TESTED and result["state"] not in HW_NOTED
+        if result["state"] not in ("passed", *TRIAGE_FAILING, *HW_NOTED)
     ]
     if failing:
         excerpts = ", ".join(str(results[t].get("excerpt") or results[t].get("log")) for t in failing)
