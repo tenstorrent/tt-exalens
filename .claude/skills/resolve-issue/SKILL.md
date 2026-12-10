@@ -290,7 +290,7 @@ For a `plan-only` case write only Outcome: what the design proposes, what was no
 - 2026-12-09: a case is rejected at triage only after the triager's round of questions; the script refuses a rejection without one, once.
 - 2026-12-09: a branch that changes code tt-metal uses runs tt-metal's triage tests with `triage` after `hw-test`; its `**Triage:**` line goes into the report and the pull request.
 - 2026-12-09: triage tests that cannot run for a setup reason are only noted in the `**Triage:**` line; the case goes on in both modes. A hang that leaves the board down still goes to the implementer. Gate B shows the `**Triage:**` line.
-- 2026-12-10: after the critique the planner is continued for respond-or-justify findings too, which in auto mode reached nobody.
+- 2026-12-09: after the critique the planner is continued for respond-or-justify findings too, which in auto mode reached nobody.
 - 2026-12-09: a triage round is counted only after the triager returns `needs-facts`; counting it before the triager started made its prompt say "1 of 1", and it asked nothing.
 - 2026-12-08: the pull request's Decisions section is written in `pr-text.md` from `decisions.md`; the raw log stays in `decisions.md`.
 - 2026-12-07: a question or a `REMAINING` line that only a built file or a run can answer is not sent to an investigator, and the asker is told which.
