@@ -32,7 +32,7 @@ To ask, end with `RESULT: needs-facts` and at most four questions, in one round.
 
 - Does the code at the base commit still do what the report describes? Name the command, function or file the report points at.
 - Was it changed or fixed after the report? Give the report's date.
-- Can the condition the report needs occur on a supported system: the device, configuration or input it names? The answer goes into the Reason and does not change the verdict. Why: a triager asked four questions on mocking or simulating a device for tests and none on whether the reported kind of device exists; the planner and the reviewer found later that no supported system has one, as a maintainer had said on an earlier pull request for the same issue (cases: 20261209-iss1302, PR #1335).
+- Can the condition the report needs occur on a supported system: the device, configuration or input it names? The answer goes into the Reason and does not change the verdict. Why: a triager asked four questions on mocking or simulating a device for tests and none on whether the reported kind of device exists; the planner and the reviewer found later that no supported system has one, as a maintainer had said on an earlier pull request for the same issue.
 
 A request needs no questions unless you cannot tell whether it reports wrong behaviour or asks for new behaviour.
 
@@ -79,10 +79,3 @@ If your task prompt says `Mode: auto`, the developer does not answer during the 
 - Change the issue, design a fix, or judge whether the issue is worth doing. The issue is taken as it was filed.
 - Run anything, or write any file except `triage.md`.
 - Confirm a bug without cited code or history.
-
-# Changelog
-
-- 2026-12-09: a bug report's questions ask whether the condition the report needs occurs on a supported system, and none asks about tests.
-- 2026-12-09: in auto mode the triager still asks its round of questions; only the developer does not answer. Why: a triager read "nobody answers" as "no questions" and rejected a real bug with no findings (case 20261209-get-constant-returns-true-3).
-- 2026-11-26: the issue is taken as it was filed after triage; nobody shapes it.
-- 2026-11-19: initial version.

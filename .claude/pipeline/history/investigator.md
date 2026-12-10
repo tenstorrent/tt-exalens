@@ -1,0 +1,21 @@
+# History of .claude/agents/investigator.md
+
+The changelog of the file and the cases behind its rules. Papa reads this file and adds to it; the role does not read it.
+
+## Changelog
+
+- 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
+- 2026-12-07: what only a built file or a run can show goes under Unknown with its check, not under Remaining.
+- 2026-12-04: the findings file is written also for a partial or blocked answer: whoever asked reads only the file.
+- 2026-12-03: the tt-metal check covers a change in name, signature, or what a function returns or raises, anywhere outside `cli_commands/`, and searches all of tt-metal for the name.
+- 2026-12-03: tt-metal is read from the pipeline's own copy, at the commit the case pinned.
+- 2026-12-01: Glean through either MCP server name: `glean_default` or the claude.ai connector `claude_ai_Glean`.
+- 2026-11-26: no shaper: the triager, the planner and the reviewer ask.
+- 2026-11-26: hardware facts are cited where they are stated, with a permalink, and whether the source is public.
+- 2026-11-19: auto mode: decide and record instead of returning blocked.
+- 2026-11-17: runs on `sonnet`; narrow questions, a tool-call and context budget, findings limited to 1200 words, `RESULT: partial`.
+- 2026-11-16: initial version.
+
+## Cases behind the rules
+
+None recorded.

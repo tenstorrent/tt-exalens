@@ -1,0 +1,21 @@
+# History of .claude/agents/implementer.md
+
+The changelog of the file and the cases behind its rules. Papa reads this file and adds to it; the role does not read it.
+
+## Changelog
+
+- 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
+- 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.
+- 2026-12-07: rebuilds with `run build` after a native or kernel change, then runs the plan's device-free checks.
+- 2026-12-04: the orchestrator rebuilds the checkout after a native change; the developer no longer does.
+- 2026-11-26: decisions are Question and Decision bullets in public terms; they reach the pull request.
+- 2026-11-26: a blocker carries the options and a recommendation; auto-mode deviations are `**Decision:**` bullets.
+- 2026-11-19: commands get no unit tests; their docstring examples are run on hardware like `make docs`.
+- 2026-11-19: device tests run on hardware through the orchestrator; reads the failure excerpts; a HARDWARE: line asks for a run.
+- 2026-11-19: auto mode: decide and record instead of returning blocked.
+- 2026-11-17: runs on `opus`; reads `design.md`; answers review findings once; a context budget and `RESULT: partial`.
+- 2026-11-16: initial version.
+
+## Cases behind the rules
+
+- "Why: one-line messages put commits without that line on the branch, where nothing can amend them": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-4

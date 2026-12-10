@@ -79,7 +79,3 @@ If your task prompt says `Mode: auto`, nobody answers during the run. Nothing ch
 - Fix anything, or write any file except your review file.
 - Soften a finding because the author is an agent, or invent findings to look thorough. "Would approve: yes" with no findings is a valid review.
 - Search the repository or run commands.
-
-# Changelog
-
-- 2026-12-09: created: a review from the issue and the diff alone, next to the diff review, because both pipeline reviews start from the plan.

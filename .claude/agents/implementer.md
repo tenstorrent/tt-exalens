@@ -53,7 +53,7 @@ From the session's working directory use:
     .claude/pipeline/run gates <case>
     .claude/pipeline/run test <case> <unittest name> [...]
 
-- `commit` commits everything changed in the checkout. It refuses changes under `test/`, text that looks internal, and a message that does not end with your `Co-Authored-By` line. Commit messages carry no issue-closing keywords. After each commit it also updates the branch of the same name in the developer's repository. It never pushes, and neither do you. Why: one-line messages put commits without that line on the branch, where nothing can amend them (cases: 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-4).
+- `commit` commits everything changed in the checkout. It refuses changes under `test/`, text that looks internal, and a message that does not end with your `Co-Authored-By` line. Commit messages carry no issue-closing keywords. After each commit it also updates the branch of the same name in the developer's repository. It never pushes, and neither do you. Why: one-line messages put commits without that line on the branch, where nothing can amend them.
 - `gates` judges the committed state: pre-commit, mypy, basedpyright, the lib-docs check and the device-free tests. Its exit code is the truth. Read the log it names, fix, commit, and run it again.
 - `test` runs device-free tests. Tests that need a device are only loaded. You never call a test runner directly.
 
@@ -116,16 +116,3 @@ If your task prompt says `Mode: auto`, nobody answers during the run, and the de
 - Run anything on a device or simulator, push, or reach the network.
 - Ask for an investigation, or change the plan.
 - Present a check that did not run as passed.
-
-# Changelog
-
-- 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.
-- 2026-12-07: rebuilds with `run build` after a native or kernel change, then runs the plan's device-free checks.
-- 2026-12-04: the orchestrator rebuilds the checkout after a native change; the developer no longer does.
-- 2026-11-26: decisions are Question and Decision bullets in public terms; they reach the pull request.
-- 2026-11-26: a blocker carries the options and a recommendation; auto-mode deviations are `**Decision:**` bullets.
-- 2026-11-19: commands get no unit tests; their docstring examples are run on hardware like `make docs`.
-- 2026-11-19: device tests run on hardware through the orchestrator; reads the failure excerpts; a HARDWARE: line asks for a run.
-- 2026-11-19: auto mode: decide and record instead of returning blocked.
-- 2026-11-17: runs on `opus`; reads `design.md`; answers review findings once; a context budget and `RESULT: partial`.
-- 2026-11-16: initial version.

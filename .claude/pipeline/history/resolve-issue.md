@@ -1,0 +1,22 @@
+# History of .claude/skills/resolve-issue/SKILL.md
+
+The changelog of the file and the cases behind its rules. Papa reads this file and adds to it; the role does not read it.
+
+## Changelog
+
+- 2026-12-10: papa-apply also applies patches to the history files, and not one that takes a role file over its word limit.
+- 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
+- 2026-12-10: hw-test also runs the new and changed tests with the fix undone; its `**Without the fix:**` line goes into the report and the PR text, and tests that pass without the fix go to the test writer once.
+- 2026-12-09: a case is rejected at triage only after the triager's round of questions; the script refuses a rejection without one, once.
+- 2026-12-09: a branch that changes code tt-metal uses runs tt-metal's triage tests with `triage` after `hw-test`; its `**Triage:**` line goes into the report and the pull request.
+- 2026-12-09: the outside reviewer, which sees only the issue and the diff, reviews next to the diff review; its findings are routed with the diff review's, and Gate B shows whether it would approve.
+- 2026-12-09: triage tests that cannot run for a setup reason are only noted in the `**Triage:**` line; the case goes on in both modes. A hang that leaves the board down still goes to the implementer. Gate B shows the `**Triage:**` line.
+- 2026-12-09: after the critique the planner is continued for respond-or-justify findings too, which in auto mode reached nobody.
+- 2026-12-09: a triage round is counted only after the triager returns `needs-facts`; counting it before the triager started made its prompt say "1 of 1", and it asked nothing.
+- 2026-12-08: the pull request's Decisions section is written in `pr-text.md` from `decisions.md`; the raw log stays in `decisions.md`.
+- 2026-12-07: a question or a `REMAINING` line that only a built file or a run can answer is not sent to an investigator, and the asker is told which.
+
+## Cases behind the rules
+
+- "Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3
+- "Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, ...": 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-2, 20261209-get-constant-returns-true-2

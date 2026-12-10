@@ -137,7 +137,8 @@ PR_DEFAULTS: dict[str, Any] = {
     "push_timeout": 120,
     "max_link": 8000,
 }
-PAPA_TARGETS = (".claude/agents/", ".claude/skills/")
+PAPA_TARGETS = (".claude/agents/", ".claude/skills/", ".claude/pipeline/history/")
+HISTORY = REPO / ".claude" / "pipeline" / "history"
 STOP_WORDS = frozenset("a an and are as at be by for from in is it of on or that the through to when with".split())
 NEXT = {
     "shaping": "take the issue as it is: fetch-issue <link> and advance triage, or start the case with "
@@ -4015,6 +4016,16 @@ def cmd_open_pr(args: argparse.Namespace) -> None:
     print(f"next: {next_step(status)}")
 
 
+def words(path: Path) -> int:
+    return len(path.read_text().split()) if path.is_file() else 0
+
+
+def word_limits() -> dict[str, int]:
+    """The most words each role file may have (config.json word_limits): papa adds a rule to a full file only by
+    removing or merging text in the same patch."""
+    return {str(target): int(limit) for target, limit in (CONFIG.get("word_limits") or {}).items()}
+
+
 def cmd_papa_apply(args: argparse.Namespace) -> None:
     """Apply papa's patches to the pipeline's role files, without a gate; other targets wait for the developer."""
     status = load_status(args.case)
@@ -4035,6 +4046,16 @@ def cmd_papa_apply(args: argparse.Namespace) -> None:
             left.append(f"{patch.name}: does not apply ({reason})")
             continue
         run_cmd(["git", "apply", str(patch)], REPO)
+        limits = word_limits()
+        over = [
+            f"{target} would have {words(REPO / target)} words, over its limit of {limits[target]}"
+            for target in targets
+            if target in limits and words(REPO / target) > limits[target]
+        ]
+        if over:
+            run_cmd(["git", "apply", "-R", str(patch)], REPO)
+            left.append(f"{patch.name}: not applied: {'; '.join(over)}")
+            continue
         applied.append(f"{patch.name}: {', '.join(targets)}")
     lines = ["# Applied by papa-apply", "", f"Case: {args.case}", "", "## Applied"]
     lines += [f"- {entry}" for entry in applied] or ["None."]
@@ -4615,11 +4636,15 @@ def cmd_papa(args: argparse.Namespace) -> None:
         (REPO / ".claude" / "skills").glob("*/SKILL.md")
     )
     targets = sorted({str(path.resolve().relative_to(REPO.resolve())) for path in files})
+    lines += [f"Today: {datetime.date.today():%Y-%m-%d}   (date your changelog lines with it)"]
     lines += ["Files you may propose patches for:"] + [f"  {target}" for target in targets]
+    lines += [f"  {path.relative_to(REPO)}   (history)" for path in sorted(HISTORY.glob("*.md"))]
     lines += [
         "  AGENTS.md",
         "Never propose a patch for: .claude/pipeline/CONSTITUTION.md, .claude/pipeline/config.json",
     ]
+    lines += ["Word limits, words now / limit (a patch that takes a file over its limit is not applied):"]
+    lines += [f"  {target}: {words(REPO / target)} / {limit}" for target, limit in word_limits().items()]
     meta = role_meta("papa")
     print(f"subagent_type: papa   (model from its file: {meta['model']})\nprompt:\n" + "\n".join(lines))
 

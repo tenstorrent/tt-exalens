@@ -118,5 +118,16 @@
     "drive\\.google\\.com",
     "glean\\.com",
     "@tenstorrent\\.com"
-  ]
+  ],
+  "word_limits": {
+    ".claude/agents/implementer.md": 1600,
+    ".claude/agents/investigator.md": 1300,
+    ".claude/agents/outside-reviewer.md": 900,
+    ".claude/agents/papa.md": 1200,
+    ".claude/agents/planner.md": 3600,
+    ".claude/agents/reviewer.md": 2600,
+    ".claude/agents/test-writer.md": 2100,
+    ".claude/agents/triager.md": 900,
+    ".claude/skills/resolve-issue/SKILL.md": 5100
+  }
 }

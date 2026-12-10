@@ -109,6 +109,8 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 
 Rules shared by all roles are in `CONSTITUTION.md` in this directory. To change how a role behaves, edit its file rather than its output. At the end of every case papa writes such edits from what you corrected and from the questions the roles had to answer themselves, and `papa-apply` applies those for the role files under `.claude/agents/` and `.claude/skills/` without asking you. A patch for `AGENTS.md` or anything else waits for you in `.issue-pipeline/proposals/`.
 
+Each role file's changelog and the cases behind its rules are in `history/` in this directory, one file per role and one for the `resolve-issue` skill. Papa reads and extends them; the roles never read them, so they cost no tokens in a run. Each role file has a word limit (`word_limits` in `config.json`). `papa-apply` does not apply a patch that takes a file over it, so a new rule in a full file has to replace or merge an old one.
+
 **Triage.** An issue given by link is triaged before the pipeline takes it on. The triager decides from the issue and the investigator's findings: `feature` (also tasks, docs and investigations) and `bug-confirmed` go on, and `take-issue` copies the issue as it was filed into `issue.md`. `bug-unconfirmed` and `bug-fixed` stop the case in state `rejected`, in auto mode too, and `triage.md` says how to confirm the bug. A bug counts as confirmed only when cited code at the base commit produces it: agents never run anything on hardware, so a bug only hardware can show stops as unconfirmed. `take-issue` refuses an issue from GitHub without a triage. `advance <case> triage` triages again.
 
 **Facts.** Only the investigator searches the code, its history and Glean. Only the triager, the planner and the reviewer may ask it, and the orchestrator carries their questions. `run spawn` refuses any other requester. The planner and the reviewer have no search tools. The test writer and the implementer work in the code they change and report a missing fact as a gap in the plan.
@@ -173,7 +175,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `scope-check` | changed files against the plan's `## Files` list |
 | `pr` | assembles the PR description and `decisions.md`, scans the pull request for internal information |
 | `open-pr` | pushes the branch without force; opens a draft pull request, or prints a link that opens one |
-| `papa-apply` | applies papa's patches to the role files; leaves every other patch for you |
+| `papa-apply` | applies papa's patches to the role files and their history files, unless a patch takes a file over its word limit; leaves every other patch for you |
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
 | `triage` | after `hw-test`: tt-metal's triage tests with the case's commit, when the branch changes code tt-metal uses. Only the orchestrator runs it |
 | `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
@@ -185,7 +187,7 @@ The hooks run only in a trusted workspace. To avoid a permission prompt per chec
 
 ## Changing the pipeline
 
-- **A role's behaviour:** its file. Add a changelog line.
+- **A role's behaviour:** its file, within its word limit. Add a changelog line to its file in `history/`.
 - **The pull request format:** the `pr-text.md` format in `.claude/skills/resolve-issue/SKILL.md`, and `pr_description` in `pipeline.py`.
 - **The design and plan formats:** `.claude/agents/planner.md`, and `DESIGN_SECTIONS` and `PLAN_SECTIONS` in `pipeline.py`.
 - **Labels:** `labels.txt`. The pipeline never reads labels from GitHub.

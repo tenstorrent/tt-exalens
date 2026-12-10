@@ -81,7 +81,7 @@ A missing result block alone is not a failure. If the role's output file is writ
 ## Carrying questions
 
 1. Only after the asking role has returned `needs-facts` and you have logged that return: for the triager run `.claude/pipeline/run count <case> triage`, for the planner `count <case> investigation`. For the reviewer allow one round per review.
-2. For each question run `.claude/pipeline/run spawn <case> investigator --for triager|planner|reviewer --slug <topic>` and start an investigator with the printed prompt followed by the question, word for word. Start them in parallel. One question per investigator: if a question asks for several things, start one investigator for each. Send no question that only a built file or a run can answer: no investigator reads built files or runs code. When you continue the asker, name each question you did not send. Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file (cases: 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3).
+2. For each question run `.claude/pipeline/run spawn <case> investigator --for triager|planner|reviewer --slug <topic>` and start an investigator with the printed prompt followed by the question, word for word. Start them in parallel. One question per investigator: if a question asks for several things, start one investigator for each. Send no question that only a built file or a run can answer: no investigator reads built files or runs code. When you continue the asker, name each question you did not send. Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file.
 3. When all have finished, continue the role that asked.
 
 ## Stages
@@ -90,7 +90,7 @@ A missing result block alone is not a failure. If the role's output file is writ
 
 1. `.claude/pipeline/run advance <case> planning`
 2. Start the planner. Carry its questions until it returns `done`.
-3. Critique, once: start the reviewer with `--mode plan`. If the review has must-address or respond-or-justify findings, continue the planner once: it fixes each one or says under the plan's Decisions why not. Do not loop: whatever is still open is shown at the gate. Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, and a copied test (cases: 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-2, 20261209-get-constant-returns-true-2).
+3. Critique, once: start the reviewer with `--mode plan`. If the review has must-address or respond-or-justify findings, continue the planner once: it fixes each one or says under the plan's Decisions why not. Do not loop: whatever is still open is shown at the gate. Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, and a copied test.
 4. `.claude/pipeline/run advance <case> plan_review`. If it refuses because a document is too long or incomplete, continue the planner with the refusal, then try again. Then Gate A.
 
 ### Gate A: the design is approved
@@ -194,7 +194,7 @@ Run `.claude/pipeline/run open-pr <case>`. It pushes the case branch to the deve
 
 ### 6. Role updates
 
-Run `.claude/pipeline/run papa <case>`, start papa with exactly the prompt it prints, and wait for it. Then run `.claude/pipeline/run papa-apply <case>`. It applies papa's patches to the role files under `.claude/agents/` and `.claude/skills/` without asking anyone, and leaves every other patch, such as one for `AGENTS.md`, in the proposals directory for the developer.
+Run `.claude/pipeline/run papa <case>`, start papa with exactly the prompt it prints, and wait for it. Then run `.claude/pipeline/run papa-apply <case>`. It applies papa's patches to the role files under `.claude/agents/` and `.claude/skills/` and their history files without asking anyone, unless a patch takes a role file over its word limit, and leaves every other patch, such as one for `AGENTS.md`, in the proposals directory for the developer.
 
 Then tell the developer:
 
@@ -288,15 +288,3 @@ For a `plan-only` case write only Outcome: what the design proposes, what was no
 
     ## Verification
     What ran, with the **Hardware:** line and the **Without the fix:** line. **Not verified:** the same list as in the report.
-
-## Changelog
-
-- 2026-12-10: hw-test also runs the new and changed tests with the fix undone; its `**Without the fix:**` line goes into the report and the PR text, and tests that pass without the fix go to the test writer once.
-- 2026-12-09: a case is rejected at triage only after the triager's round of questions; the script refuses a rejection without one, once.
-- 2026-12-09: a branch that changes code tt-metal uses runs tt-metal's triage tests with `triage` after `hw-test`; its `**Triage:**` line goes into the report and the pull request.
-- 2026-12-09: the outside reviewer, which sees only the issue and the diff, reviews next to the diff review; its findings are routed with the diff review's, and Gate B shows whether it would approve.
-- 2026-12-09: triage tests that cannot run for a setup reason are only noted in the `**Triage:**` line; the case goes on in both modes. A hang that leaves the board down still goes to the implementer. Gate B shows the `**Triage:**` line.
-- 2026-12-09: after the critique the planner is continued for respond-or-justify findings too, which in auto mode reached nobody.
-- 2026-12-09: a triage round is counted only after the triager returns `needs-facts`; counting it before the triager started made its prompt say "1 of 1", and it asked nothing.
-- 2026-12-08: the pull request's Decisions section is written in `pr-text.md` from `decisions.md`; the raw log stays in `decisions.md`.
-- 2026-12-07: a question or a `REMAINING` line that only a built file or a run can answer is not sent to an investigator, and the asker is told which.
