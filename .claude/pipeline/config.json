@@ -24,6 +24,7 @@
     "fixes": 3,
     "review": 1,
     "hw_runs": 4,
+    "red": 1,
     "agent_calls": 80
   },
   "hardware": {
@@ -35,6 +36,7 @@
     "build_timeout": 3600,
     "test_timeout": 1800,
     "nocs": [0, 1],
+    "red_nocs": [0],
     "reset": "tt-smi -r",
     "docs_target": "wormhole",
     "docs_timeout": 1800,

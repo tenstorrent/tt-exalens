@@ -9,6 +9,7 @@ Run it through the launcher: .claude/pipeline/run <command> ...
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
 import dataclasses
 import datetime
@@ -63,6 +64,7 @@ ROUNDS = (
     "fixes",
     "review",
     "hw_runs",
+    "red",
 )
 MODES = ("guided", "auto")
 TRANSITIONS: dict[str, tuple[str, ...]] = {
@@ -194,6 +196,8 @@ AUTO_CAP = {
     "failures for the report.",
     "hw_runs": "Auto mode: no more hardware runs in this iteration. Go on with the results of the last run: the next "
     "advance records what they miss.",
+    "red": "The test writer had its round for tests that pass without the fix. Go on with advance report_ready: the "
+    "report's Without the fix line names them.",
 }
 LOAD_CHECK = (
     "import sys, unittest\n"
@@ -870,6 +874,9 @@ def report_problems(case_id: str, status: Status | None = None) -> list[str]:
     metal = status.get("metal_triage") or {}
     if metal.get("iteration") == status["iteration"] and "**Triage:**" not in text:
         problems.append(f"report.md: add this line under '## Verification': {metal['line']}")
+    red = status.get("red") or {}
+    if red.get("iteration") == status["iteration"] and "**Without the fix:**" not in text:
+        problems.append(f"report.md: add this line under '## Verification': {red_line(red, red_guards(case_id))}")
     counted = re.sub(r"^## Decisions\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
     return problems + size_problems("report.md", counted, LIMITS["report_words"])
 
@@ -994,6 +1001,16 @@ def covers(status: Status, checkout: Path, sha: str) -> bool:
         return sha == head
     later = git(checkout, "diff", "--name-only", sha, head, check=False).splitlines()
     return bool(docs) and bool(later) and all(name.startswith(docs) for name in later)
+
+
+def covers_code(status: Status, checkout: Path, sha: str) -> bool:
+    """Like covers, and also when the later commits change only tests and test kernels, which tt-metal's triage tests
+    do not use."""
+    if covers(status, checkout, sha):
+        return True
+    later = git(checkout, "diff", "--name-only", sha, "HEAD", check=False).splitlines() if sha else []
+    docs = branch_docs(status)
+    return bool(later) and all(name.startswith(RED_KEEP) or bool(docs and name.startswith(docs)) for name in later)
 
 
 def gates_ok(status: Status, checkout: Path) -> bool:
@@ -1313,6 +1330,9 @@ def cmd_status(args: argparse.Namespace) -> None:
             why = f"  {result['why']}" if result.get("why") else ""
             print(f"  {target}: {result.get('state')} at {str(result.get('sha'))[:9]}{why}")
         print(f"  {hardware.get('line')}")
+    red = status.get("red") or {}
+    if red.get("iteration") == status["iteration"]:
+        print(f"  {red_line(red, red_guards(args.case))}  ({red.get('summary')})")
     if status["agents"]:
         print("agents: " + "  ".join(f"{role}={agent}" for role, agent in status["agents"].items()))
     waiting = unreported(args.case) if state not in ("closed", "abandoned", "rejected") else []
@@ -1682,6 +1702,14 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 )
             if failing and auto(status):
                 fallback(status, "fixes", "tt-metal's triage tests fail:", failing)
+            passing = red_problems(status, checkout)
+            if passing and status["rounds"]["red"] < CONFIG["caps"]["red"]:
+                die(
+                    f"these new or changed tests pass without the fix, so they do not show it: {', '.join(passing)}. "
+                    f"{RUN} count {case_id} red, {RUN} advance {case_id} testing, start the test writer (its prompt "
+                    f"names the results), {RUN} advance {case_id} implementing. No implementer: gates, scope-check, "
+                    "hw-test, triage, pr, and this advance again"
+                )
         hits = leak_problems(case_id, "public")
         if hits:
             fallback(status, "fixes", "possible internal information on the public surface:", hits)
@@ -2043,15 +2071,37 @@ if [ "$(cat "$V/.pipeline-requirements" 2>/dev/null)" != "$want" ]; then
   echo "$want" > "$V/.pipeline-requirements"
 fi
 export PATH="$V/bin:$PATH"
-say "build"
-timeout @BUILD_TIMEOUT@ bash -c @BUILD@ || { say "fail: build"; exit 71; }
-if [ -n "@BUILD_ONLY@" ]; then say "built"; exit 0; fi
 reset_board() {
   h=$(holders)
   if [ -n "$h" ]; then say "reset skipped: process $h holds the board"; return 1; fi
   if timeout 300 @RESET@; then say "reset ok"; else say "reset failed"; return 1; fi
 }
-if [ -n "@RESET_FIRST@" ]; then reset_board || { say "wedged"; exit 76; }; fi
+if [ -n "@RESET_FIRST@" ] && [ -z "@BUILD_ONLY@" ]; then reset_board || { say "wedged"; exit 76; }; fi
+if [ -n "@RED_SHA@" ]; then
+  if git -C "$C" checkout -q -f --detach @RED_SHA@ && git -C "$C" clean -q -fdx @KEEP@; then
+    say "red build"
+    if timeout @BUILD_TIMEOUT@ bash -c @BUILD@; then
+      for noc in @RED_NOCS@; do
+        h=$(holders)
+        if [ -n "$h" ]; then say "busy: process $h holds the board"; exit 75; fi
+        say "red NOC$noc"
+        TTEXALENS_TESTS_NOC_ID=$noc timeout -k 30 @TEST_TIMEOUT@ "$V/bin/python" -m unittest -v @RED_TESTS@ 2>&1
+        rc=$?
+        say "red exit $rc NOC$noc"
+        if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then reset_board || { say "wedged"; exit 76; }; fi
+      done
+    else
+      say "red failed: the build without the fix failed"
+    fi
+  else
+    say "red failed: the commit without the fix could not be checked out"
+  fi
+  git -C "$C" checkout -q -f --detach @SHA@ || { say "fail: checkout"; exit 70; }
+  git -C "$C" clean -q -fdx @KEEP@
+fi
+say "build"
+timeout @BUILD_TIMEOUT@ bash -c @BUILD@ || { say "fail: build"; exit 71; }
+if [ -n "@BUILD_ONLY@" ]; then say "built"; exit 0; fi
 if [ -n "@TESTS@" ]; then
   for noc in @NOCS@; do
     h=$(holders)
@@ -2105,6 +2155,8 @@ class HwRun:
     build_only: bool = False
     reset: bool = False
     commands: list[str] = dataclasses.field(default_factory=list)
+    red_sha: str = ""
+    red_tests: list[str] = dataclasses.field(default_factory=list)
 
     def log(self, target: str) -> Path:
         return self.directory / f"{self.number:02d}-{target}.log"
@@ -2396,21 +2448,25 @@ def board_probe(reservation: dict[str, str], root: str) -> dict[str, Any]:
     return facts
 
 
-def ship_bundle(run: HwRun, remote_head: str, directory: Path) -> Path | None:
-    """A git bundle with what the machine lacks to check the commit out; None when it has the commit already."""
+def ship_bundle(run: HwRun, remote_head: str, directory: Path) -> tuple[Path | None, list[str]]:
+    """A git bundle with what the machine lacks to check the commits out, and the fetch refspecs for it; None when
+    the machine has them already. The commit without the fix always goes: the machine never keeps it."""
 
     def ok(*args: str) -> bool:
         return run_cmd(["git", *args], run.checkout, check=False).returncode == 0
 
     known = bool(remote_head) and ok("cat-file", "-e", f"{remote_head}^{{commit}}")
-    if known and ok("merge-base", "--is-ancestor", run.sha, remote_head):
-        return None
+    held = known and ok("merge-base", "--is-ancestor", run.sha, remote_head)
+    refs = ([] if held else [f"refs/heads/{run.branch}"]) + ([RED_REF] if run.red_sha else [])
+    if not refs:
+        return None, []
     path = directory / "ship.bundle"
     exclude = [f"^{remote_head}"] if known else []
-    result = run_cmd(["git", "bundle", "create", str(path), f"refs/heads/{run.branch}", *exclude], run.checkout, False)
+    result = run_cmd(["git", "bundle", "create", str(path), *refs, *exclude], run.checkout, False)
     if result.returncode != 0:
         raise HardwareError(f"git bundle failed: {result.stderr.strip()}")
-    return path
+    specs = [f"+{ref}:" + ("refs/pipeline/run" if ref.startswith("refs/heads/") else ref) for ref in refs]
+    return path, specs
 
 
 def judge_board(log: Path, code: int, run: HwRun) -> dict[str, Any]:
@@ -2447,6 +2503,8 @@ def judge_board(log: Path, code: int, run: HwRun) -> dict[str, Any]:
     result: dict[str, Any] = {"state": state, "why": why, "nocs": nocs, "log": str(log)}
     if commands:
         result["commands"] = commands
+    if run.red_sha:
+        result["red"] = judge_red(text)
     if failing and state in ("failed", "timeout"):
         result["excerpt"] = write_excerpt(log, failing)
     return result
@@ -2460,9 +2518,9 @@ def board_execute(
     nocs = [int(noc) for noc in HW.get("nocs", [0, 1])] if run.names else []
     build_timeout, test_timeout = int(HW.get("build_timeout", 3600)), int(HW.get("test_timeout", 1800))
     docs_timeout = int(HW.get("docs_timeout", 1800))
+    red_nocs = [int(noc) for noc in HW.get("red_nocs", [0])] if run.red_sha else []
     values = {
         "ROOT": shlex.quote(root),
-        "REFSPEC": shlex.quote(f"+refs/heads/{run.branch}:refs/pipeline/run"),
         "SHA": run.sha,
         "KEEP": " ".join(shlex.quote(part) for part in KEEP_BUILD),
         "BUILD": shlex.quote(str(HW.get("build"))),
@@ -2475,14 +2533,18 @@ def board_execute(
         "TESTS": " ".join(run.names),
         "COMMANDS": " ".join(commands),
         "DOCS_TIMEOUT": str(docs_timeout),
+        "RED_SHA": run.red_sha,
+        "RED_NOCS": " ".join(str(noc) for noc in red_nocs),
+        "RED_TESTS": " ".join(shlex.quote(part) for part in run.red_tests),
     }
-    script = REMOTE_RUN
-    for key, value in values.items():
-        script = script.replace(f"@{key}@", value)
     limit = build_timeout + len(nocs) * (test_timeout + 400) + len(commands) * (docs_timeout + 400) + 1800
+    limit += (build_timeout + len(red_nocs) * (test_timeout + 400)) if run.red_sha else 0
     machine = reservation["MACHINE"]
     with tempfile.TemporaryDirectory() as directory:
-        bundle = ship_bundle(run, str(facts.get("head") or ""), Path(directory))
+        bundle, specs = ship_bundle(run, str(facts.get("head") or ""), Path(directory))
+        script = REMOTE_RUN.replace("@REFSPEC@", " ".join(shlex.quote(spec) for spec in specs))
+        for key, value in values.items():
+            script = script.replace(f"@{key}@", value)
         command = ssh_command(machine, script, reservation.get("SSH PORT", ""))
         with log.open("a") as out, open(bundle or os.devnull, "rb") as feed:
             out.write(
@@ -2867,6 +2929,287 @@ def record_hardware(status: Status, results: dict[str, dict[str, Any]], sha: str
     return str(status["hardware"]["line"])
 
 
+# ---------------------------------------------------------------- the tests without the fix
+
+# What stays when the fix is undone: the tests and the kernels they load. Everything else the branch changes goes back
+# to the base, so a test that passes there does not show the fix.
+RED_KEEP = ("test/", "riscv-src/")
+RED_TARGETS = ("wormhole", "blackhole")
+RED_REF = "refs/pipeline/red"
+RED_STATES = ("not-run", "skipped", "passed", "failed")
+RED_TEST = re.compile(r"^(\w+) \(([\w.]+)\)")
+RED_REPORTED = re.compile(r"^(FAIL|ERROR): (\w+) \(([\w.]+)\)")
+
+
+def test_methods(source: str) -> dict[tuple[str, str], str]:
+    """Each test method of a test module: (class, method) -> its code with its decorators and its class's."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    methods: dict[tuple[str, str], str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            decorators = "".join(ast.dump(decorator) for decorator in node.decorator_list)
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
+                    methods[(node.name, item.name)] = decorators + ast.dump(item)
+    return methods
+
+
+def red_guards(case_id: str) -> list[str]:
+    """The tests that pass without the change by design, from tests.md's Guards section: 'Class.method' or 'method'."""
+    path = case_dir(case_id) / "tests.md"
+    text = sections(path.read_text()).get("Guards", "") if path.is_file() else ""
+    return re.findall(r"\b((?:[A-Za-z_]\w*\.)?test\w*)", text)
+
+
+def guarded(key: str, guards: list[str]) -> bool:
+    return any(key == guard or key.endswith("." + guard) for guard in guards)
+
+
+def short(key: str) -> str:
+    return "`" + ".".join(key.split(".")[-2:]) + "`"
+
+
+def red_prepare(status: Status, checkout: Path, head: str) -> dict[str, Any] | None:
+    """The run without the fix of commit head: a commit on top of it with every file outside RED_KEEP as it was at
+    the base, and the new or changed test methods to run there. None when the branch changes no product file or no
+    test method. Made with its own index, so the checkout's files and index stay as they are."""
+    base = status["base_sha"]
+    docs = branch_docs(status)
+    changed = git(checkout, "diff", "--name-only", "--no-renames", base, head).splitlines()
+    product = [name for name in changed if not name.startswith(RED_KEEP) and not (docs and name.startswith(docs))]
+    methods: list[str] = []
+    known: dict[str, list[str]] = {}
+    for module in test_modules(changed):
+        path = module.replace(".", "/") + ".py"
+        old = test_methods(git(checkout, "show", f"{base}:{path}", check=False))
+        new = test_methods(git(checkout, "show", f"{head}:{path}", check=False))
+        for (cls, method), code in new.items():
+            known.setdefault(f"{module}.{cls}", []).append(method)
+            if old.get((cls, method)) != code:
+                methods.append(f"{module}.{cls}.{method}")
+    if not product or not methods:
+        return None
+    entries = []
+    for name in product:
+        entry = git(checkout, "ls-tree", base, "--", name)
+        mode, _, sha = entry.partition("\t")[0].split(" ") if entry else ("0", "", "0" * len(head))
+        entries.append(f"{mode} {sha}\t{name}")
+    with tempfile.TemporaryDirectory() as directory:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
+
+        def index(*args: str, text: str | None = None) -> str:
+            result = subprocess.run(
+                ["git", *args], cwd=checkout, env=env, input=text, text=True, capture_output=True, check=False
+            )
+            if result.returncode != 0:
+                raise HardwareError(f"git {args[0]} for the commit without the fix: {result.stderr.strip()}")
+            return result.stdout.strip()
+
+        index("read-tree", head)
+        index("update-index", "--index-info", text="\n".join(entries) + "\n")
+        tree = index("write-tree")
+        identity = ["-c", "user.name=issue-pipeline", "-c", "user.email=issue-pipeline@localhost"]
+        message = f"issue pipeline: {status['id']} at {head[:9]} without the fix"
+        commit = index(*identity, "commit-tree", tree, "-p", head, "-m", message)
+    git(checkout, "update-ref", RED_REF, commit)
+    patterns = []
+    for key in methods:
+        module_class, _, method = key.rpartition(".")
+        patterns += ["-k", f"*.{module_class.rpartition('.')[2]}*.{method}*"]
+    modules = sorted({key.rsplit(".", 2)[0] for key in methods})
+    return {"sha": commit, "tree": tree, "methods": methods, "known": known, "tests": patterns + modules}
+
+
+def red_id(name: str, where: str) -> str:
+    """The id of a test as unittest prints it: 'test_x (module.Class)', or '(module.Class.test_x)' on Python 3.11."""
+    return where if where.endswith("." + name) else f"{where}.{name}"
+
+
+def red_outcomes(body: str) -> dict[str, list[str]]:
+    """Per test of a 'unittest -v' run: [passed | skipped | failed, the last line of its failure]."""
+    outcomes: dict[str, list[str]] = {}
+    current = ""
+    for line in body.splitlines():
+        match = RED_TEST.match(line)
+        if match:
+            current = red_id(match.group(1), match.group(2))
+            outcomes.setdefault(current, ["passed", ""])
+            line = line[match.end() :]
+        if current and re.search(r"(?:^|\.\.\. )skipped\b", line.strip()):
+            outcomes[current] = ["skipped", ""]
+    lines = body.splitlines()
+    for number, line in enumerate(lines):
+        match = RED_REPORTED.match(line)
+        if not match:
+            continue
+        reason = ""
+        for later in lines[number + 2 :]:
+            if later.startswith(("-" * 20, "=" * 20)):
+                break
+            if later.strip() and not later.startswith((" ", "Traceback")):
+                reason = later.strip()
+        outcomes[red_id(match.group(2), match.group(3))] = ["failed", reason[:200]]
+    return outcomes
+
+
+def judge_red(text: str) -> dict[str, Any]:
+    """The run without the fix in a board's log: its tests, or why it did not run."""
+    markers = re.findall(r"^PIPELINE: (.*)$", text, re.MULTILINE)
+    failed = next((marker for marker in markers if marker.startswith("red failed: ")), "")
+    if failed:
+        return {"state": "not-run", "why": failed[len("red failed: ") :]}
+    runs = re.findall(r"^PIPELINE: red NOC(\d+)\n(.*?)^PIPELINE: red exit (-?\d+) NOC\1$", text, re.M | re.S)
+    if not runs:
+        return {"state": "not-run", "why": "the run ended before the tests without the fix"}
+    tests: dict[str, list[str]] = {}
+    for _, body, code in runs:
+        if int(code) in (124, 137):
+            return {"state": "not-run", "why": "the tests without the fix timed out"}
+        for name, outcome in red_outcomes(body).items():
+            if RED_STATES.index(outcome[0]) > RED_STATES.index(tests.get(name, ["not-run"])[0]):
+                tests[name] = outcome
+    return {"state": "ran", "tests": tests}
+
+
+def red_methods(tests: dict[str, list[str]], methods: list[str], known: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Per new or changed test method, the result of its tests on one board: a parameterized method or class runs as
+    several tests, and the method fails when one of them fails. An error in setUpClass fails the class's methods."""
+    results = {key: ["not-run", ""] for key in methods}
+    for name, outcome in tests.items():
+        where, _, test = name.rpartition(".")
+        module, _, cls = where.rpartition(".")
+        for key in methods:
+            key_class, _, method = key.rpartition(".")
+            key_module, _, key_cls = key_class.rpartition(".")
+            if key_module != module or not (cls == key_cls or cls.startswith(key_cls + "_")):
+                continue
+            if test not in ("setUpClass", "setUpModule"):
+                matches = [m for m in known.get(key_class, []) if test == m or test.startswith(m + "_")]
+                if not matches or max(matches, key=len) != method:
+                    continue
+            if RED_STATES.index(outcome[0]) > RED_STATES.index(results[key][0]):
+                results[key] = list(outcome)
+    return results
+
+
+def red_verdict(record: dict[str, Any], key: str) -> str:
+    """A method's result over the boards: it fails without the fix when it fails on one of them."""
+    states = [
+        str(((result.get("methods") or {}).get(key) or ["not-run"])[0])
+        for result in (record.get("targets") or {}).values()
+    ]
+    return max(states, key=RED_STATES.index, default="not-run")
+
+
+def red_line(record: dict[str, Any], guards: list[str]) -> str:
+    """The report's line about the run without the fix. No machine names: it may reach the PR text."""
+    targets: dict[str, Any] = record.get("targets") or {}
+    ran = [target for target, result in targets.items() if result.get("state") == "ran"]
+    if not ran:
+        why = "; ".join(f"{HW_TITLES[target]}: {result.get('why')}" for target, result in targets.items())
+        return f"**Without the fix:** not run ({why or 'no board'})."
+    boards = ", ".join(f"{HW_TITLES[target]} {targets[target].get('board') or ''}".strip() for target in ran)
+    nocs = "/".join(str(noc) for noc in HW.get("red_nocs", [0]))
+    verdicts = {key: red_verdict(record, key) for key in record.get("methods") or []}
+    checked = [key for key in verdicts if not guarded(key, guards)]
+    failing = [key for key in checked if verdicts[key] == "failed"]
+    passing = [key for key in checked if verdicts[key] == "passed"]
+    unchecked = [key for key in checked if verdicts[key] in ("skipped", "not-run")]
+    parts = [f"{len(failing)} of {len(checked)} new or changed tests fail with the fix undone ({boards}; NOC{nocs})"]
+    if passing:
+        parts.append("pass without the fix, so they do not show it: " + ", ".join(map(short, passing)))
+    if unchecked:
+        parts.append("skipped or not run on every board: " + ", ".join(map(short, unchecked)))
+    guards_seen = [key for key in verdicts if guarded(key, guards)]
+    if guards_seen:
+        parts.append("guards of unchanged behaviour: " + ", ".join(f"{short(k)} {verdicts[k]}" for k in guards_seen))
+    return "**Without the fix:** " + "; ".join(parts) + "."
+
+
+def write_red_summary(path: Path, record: dict[str, Any], guards: list[str]) -> None:
+    """Every new or changed test method with its result on each board without the fix: for the test writer."""
+    targets: dict[str, Any] = record.get("targets") or {}
+    lines = [
+        f"# Tests without the fix: {record['sha'][:9]} with the fix undone in {record['commit'][:9]}",
+        "",
+        "Every new or changed test method ran on a commit whose files outside test/ and riscv-src/ are as they were "
+        "at the base. Each one should fail there; a test that passes does not show the fix. Guards are the tests "
+        "tests.md lists as passing without the change by design.",
+        "",
+        "| Test | " + " | ".join(HW_TITLES[target] for target in targets) + " |",
+        "|---|" + "---|" * len(targets),
+    ]
+    for key in record.get("methods") or []:
+        cells = []
+        for result in targets.values():
+            if result.get("state") != "ran":
+                cells.append(f"not run: {result.get('why')}")
+                continue
+            state, reason = (result.get("methods") or {}).get(key) or ["not-run", ""]
+            cells.append(f"{state}: {reason}" if reason else state)
+        mark = " (guard)" if guarded(key, guards) else ""
+        lines.append(f"| {short(key)}{mark} | " + " | ".join(cell.replace("|", "/") for cell in cells) + " |")
+    lines += ["", "Logs:"] + [f"- {result.get('log')}" for result in targets.values() if result.get("log")]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def record_red(
+    status: Status, red: dict[str, Any], results: dict[str, dict[str, Any]], redo: list[str], head: str, path: Path
+) -> str:
+    """Merge the boards' runs without the fix into the case's record, which keeps per board the latest result for the
+    tests and kernels of the branch (the tree without the fix). Returns the report line."""
+    record = status.get("red") or {}
+    same = record.get("iteration") == status["iteration"] and record.get("tree") == red["tree"]
+    targets: dict[str, Any] = dict(record.get("targets") or {}) if same else {}
+    for target in redo:
+        result = results.get(target) or {}
+        outcome = result.get("red") or {}
+        entry = {"board": result.get("board", ""), "log": result.get("log", "")}
+        if outcome.get("state") == "ran":
+            targets[target] = {
+                **entry,
+                "state": "ran",
+                "methods": red_methods(outcome["tests"], red["methods"], red["known"]),
+            }
+        else:
+            why = outcome.get("why") or result.get("why") or HW_REASONS.get(str(result.get("state")), "it did not run")
+            targets[target] = {**entry, "state": "not-run", "why": why}
+    ordered = {target: targets[target] for target in RED_TARGETS if target in targets}
+    status["red"] = {
+        "iteration": status["iteration"],
+        "tree": red["tree"],
+        "sha": head,
+        "commit": red["sha"],
+        "methods": red["methods"],
+        "targets": ordered,
+        "summary": str(path),
+        "time": now(),
+    }
+    guards = red_guards(status["id"])
+    write_red_summary(path, status["red"], guards)
+    save_status(status)
+    if redo:
+        verdicts = {key: red_verdict(status["red"], key) for key in red["methods"]}
+        log_event(status["id"], event="without-fix", sha=head, commit=red["sha"], targets=redo, methods=verdicts)
+    return red_line(status["red"], guards)
+
+
+def red_problems(status: Status, checkout: Path) -> list[str]:
+    """The new or changed tests that pass without the fix on the current commit and are not guards."""
+    record = status.get("red") or {}
+    if record.get("iteration") != status["iteration"] or not covers(status, checkout, str(record.get("sha") or "")):
+        return []
+    guards = red_guards(status["id"])
+    return [
+        short(key)
+        for key in record.get("methods") or []
+        if not guarded(key, guards) and red_verdict(record, key) == "passed"
+    ]
+
+
 def cmd_hw_list(args: argparse.Namespace) -> None:
     try:
         reservations, machines = ird_tables()
@@ -2972,6 +3315,20 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
     shown = " ".join(names) + (f"; commands {' '.join(commands)}" if commands else "")
     print(f"hardware run {run.number:02d} of {head[:9]}: {', '.join(targets)}; tests {shown}", flush=True)
     docs_target = str(HW.get("docs_target", "wormhole"))
+    red: dict[str, Any] | None = None
+    redo: list[str] = []
+    if own and not trial:
+        try:
+            red = red_prepare(status, checkout, head)
+        except HardwareError as error:
+            print(f"no run without the fix: {error}")
+        record = status.get("red") or {}
+        if red:
+            done = record.get("iteration") == status["iteration"] and record.get("tree") == red["tree"]
+            ran = [target for target, result in (record.get("targets") or {}).items() if result.get("state") == "ran"]
+            redo = [target for target in targets if target in RED_TARGETS and not (done and target in ran)]
+            if redo:
+                print(f"first without the fix, on {', '.join(redo)}: {len(red['methods'])} new or changed test methods")
 
     def one(target: str) -> dict[str, Any]:
         if not names and target != docs_target:
@@ -2979,6 +3336,10 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
         try:
             if target == "quasar":
                 return quasar_run(candidates[target], run)
+            if red and target in redo:
+                return board_run(
+                    target, candidates[target], dataclasses.replace(run, red_sha=red["sha"], red_tests=red["tests"])
+                )
             return board_run(target, candidates[target], run)
         except (HardwareError, OSError, subprocess.SubprocessError) as error:
             return {"state": "not-run", "why": str(error)}
@@ -3020,6 +3381,14 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
         )
         sys.exit(1 if failing else (2 if untested else 0))
     print(record_hardware(status, results, head, names))
+    if red:
+        print(record_red(status, red, results, redo, head, directory / f"{run.number:02d}-without-fix.md"))
+        passing = red_problems(status, checkout)
+        if passing:
+            print(
+                f"next: these pass without the fix: {', '.join(passing)}. They go to the test writer once: "
+                f"{RUN} advance {args.case} report_ready names the steps"
+            )
     if failing:
         print(
             f"next: tests fail on {', '.join(failing)}. {RUN} count {args.case} fixes, then start the implementer (it "
@@ -3035,7 +3404,7 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
                 "Only they decide about a host restart"
             )
     if not failing and not untested:
-        if triage_needed(status, checkout, head):
+        if triage_needed(status, checkout, head) and metal_triage_problems(status, checkout)[0]:
             print(
                 f"next: every target that could run passed. The branch changes code tt-metal uses: {RUN} triage "
                 f"{args.case} (in the background), then the report"
@@ -3364,7 +3733,7 @@ def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], li
     missing, failing = [], []
     for target in TRIAGE_TARGETS:
         result, title = results.get(target) or {}, HW_TITLES[target]
-        if not covers(status, checkout, str(result.get("sha") or "")):
+        if not covers_code(status, checkout, str(result.get("sha") or "")):
             missing.append(f"no tt-metal triage run of the current commit on {title}")
         elif result["state"] in TRIAGE_FAILING:
             failing.append(f"tt-metal's triage tests fail on {title}: {result.get('excerpt') or result.get('log')}")
@@ -3839,6 +4208,8 @@ def cmd_finish(args: argparse.Namespace) -> None:
     missing, failing = metal_triage_problems(status, checkout)
     for problem in missing + failing:
         accept(problem)
+    for name in red_problems(status, checkout):
+        accept(f"passes without the fix: {name}")
     for hit in leak_problems(args.case, "public"):
         accept(f"possible internal information: {hit}")
     reason = args.reason or "the stages could not be completed normally"
@@ -4168,6 +4539,9 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         output = str(report)
         lines += [repository]
         reads = existing(case, "plan.md", "design.md", "issue.md")
+        red = status.get("red") or {}
+        if role == "test-writer" and red_problems(status, checkout_dir(args.case)) and red.get("summary"):
+            reads.append(str(red["summary"]))
         if role == "implementer":
             reads += existing(case, "tests.md")
             if status.get("gates") and not status["gates"]["ok"]:

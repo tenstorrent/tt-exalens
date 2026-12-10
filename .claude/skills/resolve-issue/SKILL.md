@@ -143,7 +143,8 @@ You are the only one who runs tests on hardware, and only through `.claude/pipel
 - CLI commands have no unit tests. For each command the branch changes, the Wormhole run starts the app with every example in the command's docstring, as `make docs` does, and checks that each produced output in the generated docs.
 - A target that has no reservation is noted in the `**Hardware:**` line and skipped. That is never a stop, in either mode.
 - It never reserves, extends or releases a machine, and nobody restarts a host except the developer.
-- Its last lines are a `**Hardware:**` line for the report and what comes next. `status` shows that line again.
+- Before that, on Wormhole and Blackhole, it runs the new and changed test methods with NOC0 on a temporary commit with the fix undone: the files outside `test/` and `riscv-src/` as they were at the base. A board that already has that result for the same tests and kernels skips it.
+- Its last lines are a `**Hardware:**` line and a `**Without the fix:**` line for the report, and what comes next. `status` shows both lines again.
 
 What it reports for each target:
 
@@ -157,19 +158,21 @@ What it reports for each target:
 
 **tt-metal's triage tests.** tt-metal's triage tools use tt-exalens beyond its public API, so a branch that changes code under `ttexalens/` outside `cli_commands/` is checked with tt-metal's triage tests: the script decides, and `advance report_ready` wants a triage result for the current commit. `triage` runs them on the Wormhole and Blackhole boards where `hw-test` built the case's commit, with tt-metal built on this host (the first run, and then once a week, builds it: about 10 minutes). Failing or hung triage tests go to the implementer, also when the board did not come back after the hang. When they cannot run for any other reason (no reservation, a busy or unreachable board, `ird list` or the tt-metal setup failing, no hardware run of this commit on the board), the script notes it in the `**Triage:**` line and the case goes on, in both modes: nothing to ask, and no accepted failure. Its last lines are a `**Triage:**` line for the report.
 
-**Requests from roles.** A role may end with `HARDWARE: <unittest names> on <targets> - <why>`. Run `.claude/pipeline/run hw-test <case> --tests <names> --target <target>` once for each request, in the background. A request from the test writer runs, and finishes, before the implementer starts; if `hw-test` refuses because the gates are not green, run `.claude/pipeline/run gates <case>` and then `hw-test` once more. When you continue that role, give it the `**Hardware:**` line and the paths of the log or the failure excerpt. If the script refuses, give the role the refusal instead. Every run counts against the run cap. A request for other tests than the case's own does not count as the case's hardware run.
+**Tests that pass without the fix.** Every new or changed test should fail without the fix; a test that tests.md lists under Guards passes by design. `advance report_ready` names the others once: run `count <case> red`, `advance <case> testing`, start the test writer (its prompt names the results), `advance <case> implementing`, then without the implementer: gates, scope-check, `hw-test`, `triage` if the advance asks for it, `pr`, and `advance report_ready` again. After that round they are only named in the line.
+
+**Requests from roles.** A role may end with `HARDWARE: <unittest names> on <targets> - <why>`. Run `.claude/pipeline/run hw-test <case> --tests <names> --target <target>` once for each request, in the background. If `hw-test` refuses because the gates are not green, run `.claude/pipeline/run gates <case>` and then `hw-test` once more. When you continue that role, give it the `**Hardware:**` line and the paths of the log or the failure excerpt. If the script refuses, give the role the refusal instead. Every run counts against the run cap. A request for other tests than the case's own does not count as the case's hardware run.
 
 The case keeps the latest result of each target with the commit it tested, so after a fix you may run only the target that failed (`--target`). `advance report_ready` wants every target the case needs tested on the current commit, failing, or skipped by the developer.
 
 ### 4. Report and pull request description
 
-1. Write `report.md` and, for a built case, `pr-text.md` in the case directory, in the formats below. The `**Hardware:**` line from `hw-test`, and the `**Triage:**` line from `triage` when it ran, go under Verification in both. If the script accepted failures in auto mode, the report lists them in a line `**Accepted failures:**` under Verification; `advance report_ready` names them. `advance report_ready` refuses a built case whose current commit has no hardware run.
+1. Write `report.md` and, for a built case, `pr-text.md` in the case directory, in the formats below. The `**Hardware:**` and `**Without the fix:**` lines from `hw-test`, and the `**Triage:**` line from `triage` when it ran, go under Verification in both. If the script accepted failures in auto mode, the report lists them in a line `**Accepted failures:**` under Verification; `advance report_ready` names them. `advance report_ready` refuses a built case whose current commit has no hardware run.
 2. For a built case run `.claude/pipeline/run pr <case>`. It writes `decisions.md`, every decision of the case with the file it came from, and assembles `pr-description.md`: `Closes #<issue>`, your Decisions, Changes, the Sources and your Verification. When the case has decisions and `pr-text.md` has no Decisions section, it refuses: read `decisions.md` and write the section. Nothing goes onto the branch but code. Fix what it refuses in `pr-text.md`. A leak hit in code or a commit message goes back to the implementer. A decision with internal details stays in `decisions.md` and out of the pull request.
 3. `.claude/pipeline/run advance <case> report_ready`, then Gate B.
 
 ### Gate B: the result is approved
 
-**Guided.** Show a link to `report.md`, its hash from `.claude/pipeline/run hash <case> result`, the outcome in three lines, a link to `decisions.md`, the `**Hardware:**` line, the `**Triage:**` line when there is one, the outside reviewer's "Would approve" line, the review findings that are still open, the "Not verified" list, and where the work is:
+**Guided.** Show a link to `report.md`, its hash from `.claude/pipeline/run hash <case> result`, the outcome in three lines, a link to `decisions.md`, the `**Hardware:**` line, the `**Without the fix:**` and `**Triage:**` lines when there are any, the outside reviewer's "Would approve" line, the review findings that are still open, the "Not verified" list, and where the work is:
 
 - the branch, from `status`. It is a local branch in the developer's repository, and it holds only code. If `status` says the copy was not updated, give the `git fetch` line it prints.
 - `pr-description.md` in the case directory: its first line is the pull request title and the rest is the body.
@@ -259,6 +262,7 @@ Both documents are for people, so they are short. `advance report_ready` and `pr
     ## Verification
     The checks that ran and their results.
     **Hardware:** the line hw-test printed.
+    **Without the fix:** the line hw-test printed, when it printed one.
     **Not verified:** everything that did not run, such as a target that could not be tested or app docs regeneration.
 
     ## Review
@@ -283,10 +287,11 @@ For a `plan-only` case write only Outcome: what the design proposes, what was no
     Optional: where the hardware facts and other claims come from, as links to files and lines at a fixed commit. Without this section the script uses the design's "Hardware facts".
 
     ## Verification
-    What ran, with the **Hardware:** line. **Not verified:** the same list as in the report.
+    What ran, with the **Hardware:** line and the **Without the fix:** line. **Not verified:** the same list as in the report.
 
 ## Changelog
 
+- 2026-12-10: hw-test also runs the new and changed tests with the fix undone; its `**Without the fix:**` line goes into the report and the PR text, and tests that pass without the fix go to the test writer once.
 - 2026-12-09: a case is rejected at triage only after the triager's round of questions; the script refuses a rejection without one, once.
 - 2026-12-09: a branch that changes code tt-metal uses runs tt-metal's triage tests with `triage` after `hw-test`; its `**Triage:**` line goes into the report and the pull request.
 - 2026-12-09: the outside reviewer, which sees only the issue and the diff, reviews next to the diff review; its findings are routed with the diff review's, and Gate B shows whether it would approve.

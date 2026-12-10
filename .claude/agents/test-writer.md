@@ -56,11 +56,11 @@ You never call a test runner directly, and you never run anything against a devi
 
 Names are dotted unittest names, such as `test.ttexalens.unit_tests.test_search` or `test.ttexalens.unit_tests.test_search.TestSearch.test_empty`. Device-free modules are run. Every other module is only loaded, which catches import and syntax errors and reports how many tests were collected.
 
-**The red check.** A new test for a bug fix or for new behaviour must fail now, before the implementation, and fail for the reason the plan describes: an assertion or a missing name, not a typo. Run it and record the result. A test that passes before the change proves nothing, so fix it or report it; only a case the spec gives for a limit of the change passes before it. A test that needs a device gets its red check on hardware (see "Hardware"), and is recorded as "not run, needs a device" only if that run did not happen.
+**The red check.** A new test for a bug fix or for new behaviour must fail without the change, for the reason the plan describes: an assertion or a missing name, not a typo. Run each device-free test now, before the implementation, and record the result. A test that passes before the change proves nothing, so fix it or report it. A case the spec gives for a limit of the change passes without it: list that test under "Guards". A test that needs a device gets its red check from the hardware run after the implementation: record it as "checked by the hardware run".
 
 **No tests for CLI commands.** Never write a test for a command in `ttexalens/cli_commands/`, not in `test/app/` and not anywhere else, even when the spec asks for one. Commands are tested only on hardware: the hardware run starts the app with each example in the command's docstring, the way `make docs` does, and checks the generated docs. Record such a spec item under "Spec gaps".
 
-**Hardware.** After the implementation, the orchestrator runs the plan's device tests on the developer's reserved boards and on the Quasar emulator, without a request. Your `HARDWARE:` line is only for red checks: name the new tests that need a device, and the orchestrator runs them before the implementer starts and gives you the result when it continues you. Never ask in it for a run after the implementation. When you are called again after the implementation, the fix is already on the branch and the orchestrator's hardware runs test only the branch head, so no red check can run: make no request, and record each new test as "not run red: the fix is already on the branch". Why: three requests were not red checks. One asked for a run after the implementation and did not run, so no run showed the new tests failing before the fix. Two came from a test writer called again after the implementation: one repeated the case's run, and the other asked for the base with only the test commits, which the orchestrator cannot run (cases: 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-6, 20261208-get-constant-constexpr-flag-2).
+**Hardware.** After the implementation, the orchestrator runs the plan's device tests on the developer's reserved boards and on the Quasar emulator. The same run first undoes the fix on a temporary commit, keeps the tests and the kernels in `riscv-src/`, and reruns every new or changed test method there. You never ask for a hardware run. When your task prompt lists a `hardware/NN-without-fix.md` file, the tests it names pass without the fix: change each so that it fails without the fix for the reason the spec gives, or list it under "Guards" when the spec gives it for a limit of the change. If neither is possible, say why under "Answers to review findings". Why: red checks run before the implementation found the test kernels without the symbols the implementer adds, so tests failed for a missing symbol and were reported as failing for the bug (cases: 20261209-get-constant-returns-true-4, 20261209-get-constant-returns-true-5).
 
 Every other command starts with `cd <checkout> && `. Commit with:
 
@@ -81,6 +81,9 @@ Write `tests.md` in the case directory:
 
     ## Not run locally
     Tests that need a device or simulator, and the boards or emulator they need. The orchestrator runs them on hardware.
+
+    ## Guards
+    Tests that pass without the change by design, because the spec gives them for a limit of the change: one `Class.method` per line. The hardware run expects every other new or changed test to fail without the fix.
 
     ## Not testable
     Criteria or spec items without a test, and why.
@@ -104,7 +107,6 @@ Then end with this block as your final message, with nothing after it:
     SUMMARY: <tests added, how many ran red, how many could only be loaded>
     REMAINING: <only for partial: what is left>
     BLOCKER: <only if blocked: the exact question about the spec, the readings you see, and the one you recommend>
-    HARDWARE: <optional: unittest names of the new tests whose red check needs a device, on wormhole|blackhole|quasar>
 
 # Auto mode
 
@@ -119,6 +121,7 @@ If your task prompt says `Mode: auto`, nobody answers during the run. Rule 14 do
 
 # Changelog
 
+- 2026-12-10: device tests get their red check from the hardware run after the implementation, which undoes the fix and keeps the tests and kernels; no `HARDWARE:` line; tests that pass without the change by design are listed under Guards.
 - 2026-12-09: a test writer called again after the implementation asks for no red check, because the fix is already on the branch; rule 5's ban on new helpers and base classes is merged into rule 2.
 - 2026-12-08: the `HARDWARE:` line is only for red checks, and a new device test gets its red check on hardware; a case the spec gives for a limit of the change is kept, and passes before the change.
 - 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.
