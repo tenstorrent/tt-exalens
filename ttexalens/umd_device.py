@@ -424,6 +424,28 @@ class UmdDevice:
             self.__reinit_device_after_sigbus()
             self.noc_write(noc_id, noc0_x, noc0_y, address, data, dma_threshold, register_access=register_access)
 
+    def noc_broadcast_write(self, noc_id: tt_umd.NocId, address: int, data: bytes | bytearray | memoryview):
+        """Writes data to address on every working Tensix tile, with one multicast"""
+        try:
+            self.__select_noc_id(noc_id)
+            self.__device.noc_broadcast(address, data)
+        except tt_umd.error.DeviceTimeoutError as error:
+            tensix_coord = tt_umd.CoreCoord(0, 0, tt_umd.CoreType.TENSIX, tt_umd.CoordSystem.LOGICAL)
+            raise TimeoutDeviceRegisterError(
+                self.device_id, tensix_coord, address, len(data), is_read=False, umd_error=error
+            )
+        except tt_umd.SigbusError:
+            if util.DEBUG_ENABLED:
+                util.DEBUG("Reset detected during noc_broadcast_write, reinitializing device and retrying...")
+            self.__reinit_device_after_sigbus()
+            self.noc_broadcast_write(noc_id, address, data)
+
+    def allocate_sysmem_buffer(self, size: int) -> "tt_umd.SystemMemoryBuffer":
+        """Allocates host memory that every tile of the device can reach over the NOC, on the PCIe tile at the buffer's NOC address"""
+        if not self._is_mmio_capable:
+            raise RuntimeError("Device is not mmio capable.")
+        return self.__device.get_system_memory_allocator().allocate_buffer(size, bind_to_noc=True)
+
     def bar0_read32(self, address: int) -> int:
         """Reads 4 bytes from PCI address"""
         if not self._is_mmio_capable:

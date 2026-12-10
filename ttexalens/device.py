@@ -14,7 +14,7 @@ from typing import Callable, Iterable, Sequence, TypeVar
 from tabulate import tabulate
 from ttexalens.context import Context, NocId
 from ttexalens.coordinate import OnChipCoordinate
-from ttexalens.exceptions import CoordinateTranslationError
+from ttexalens.exceptions import CoordinateTranslationError, TTException
 from ttexalens.firmware_telemetry import FirmwareTelemetry
 from ttexalens.hardware.arc_block import ArcBlock
 from ttexalens.hardware.noc_block import NocBlock
@@ -384,6 +384,42 @@ class Device:
             register_access=register_access,
         )
 
+    def noc_write_to_locations(
+        self,
+        locations: list[OnChipCoordinate],
+        address: int,
+        data: bytes | bytearray | memoryview,
+        noc_id: NocId | None = None,
+        safe_mode: bool | None = None,
+        register_access: bool | None = None,
+    ) -> None:
+        for location in locations:
+            self.noc_write(location, address, data, noc_id, safe_mode=safe_mode, register_access=register_access)
+
+    def noc_write32_to_locations(
+        self,
+        locations: list[OnChipCoordinate],
+        address: int,
+        data: int,
+        noc_id: NocId | None = None,
+        safe_mode: bool | None = None,
+        register_access: bool | None = None,
+    ) -> None:
+        self.noc_write_to_locations(
+            locations,
+            address,
+            data.to_bytes(4, byteorder="little"),
+            noc_id,
+            safe_mode=safe_mode,
+            register_access=register_access,
+        )
+
+    def allocate_sysmem_buffer(self, size: int) -> tt_umd.SystemMemoryBuffer:
+        """
+        Allocates host memory that every tile of the device can reach over the NOC, on the PCIe tile at the buffer's NOC address. Only a chip on this machine's PCIe can.
+        """
+        return self._umd_device.allocate_sysmem_buffer(size)
+
     def bar0_read32(self, address: int) -> int:
         return self._umd_device.bar0_read32(address)
 
@@ -575,6 +611,15 @@ class Device:
     @abstractmethod
     def get_tensix_data_formats(self) -> dict[TensixDataFormat, int]:
         pass
+
+    def dump(self, path: str) -> None:
+        """
+        Captures the L1, registers and core state of every tile of the device into a new SQLite file. It stops every core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so the device needs a reset afterwards.
+
+        Args:
+            path (str): Path of the SQLite file to write; it must not exist yet.
+        """
+        raise TTException(f"Device {self.id} cannot be dumped: the dump supports only Blackhole chips.")
 
     def get_block_locations(self, block_type="functional_workers") -> list[OnChipCoordinate]:
         """

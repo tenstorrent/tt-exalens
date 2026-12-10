@@ -774,6 +774,14 @@ and must be specified explicitly.
 
 
 
+### allocate_sysmem_buffer
+
+
+
+```
+allocate_sysmem_buffer(self, size: int) -> tt_umd.SystemMemoryBuffer
+```
+Allocates host memory that every tile of the device can reach over the NOC, on the PCIe tile at the buffer's NOC address. Only a chip on this machine's PCIe can.
 ### bar0_read
 
 
@@ -807,6 +815,15 @@ Returns the NOC block at the given location
 get_blocks(self, block_type: str = functional_workers) -> list[NocBlock]
 ```
 Returns all blocks of a given type
+### dump
+
+
+
+```
+dump(self, path: str)
+```
+Captures the L1, registers and core state of every tile of the device into a new SQLite file. It stops every core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so the device needs a reset afterwards.
+- `path` *(str)*: Path of the SQLite file to write; it must not exist yet.
 ### get_block_locations
 
 

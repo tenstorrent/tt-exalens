@@ -123,6 +123,11 @@ class DebugRegisterDescription(RegisterDescription):
 
 
 @dataclass
+class PicRegisterDescription(RegisterDescription):
+    pass
+
+
+@dataclass
 class RiscControlRegisterDescription(RegisterDescription):
     pass
 

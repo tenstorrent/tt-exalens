@@ -1257,6 +1257,36 @@ cov build/riscv-src/wormhole/cov_test.coverage.brisc.elf cov_test.gcda cov_test.
 
 
 
+## dump-device / dump
+
+### Usage
+
+```
+dump-device <file> [-d <device>...]
+```
+
+
+### Description
+
+Captures the L1, registers and core state of every tile of a device into an SQLite file. It stops every
+core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so reset the device afterwards. The
+dump is best effort: what cannot be read is listed with the reason, and the rest is saved.
+
+
+### Arguments
+
+- `file`: Path of the SQLite file to write; it must not exist yet. With more than one device, the device ID is added before the extension.
+
+
+### Common options
+
+- `--device, -d` = **\<device-id\>**: Device ID. Defaults to the current device.
+
+
+
+
+
+
 ## dump-gpr / gpr
 
 ### Usage

@@ -23,6 +23,7 @@ from ttexalens.hardware.risc_debug import RiscDebug
 from ttexalens.register_store import (
     ConfigurationRegisterDescription,
     DebugRegisterDescription,
+    PicRegisterDescription,
     TensixGeneralPurposeRegisterDescription,
     RegisterDescription,
     RegisterStore,
@@ -37,6 +38,8 @@ def get_register_base_address_callable(noc_id: NocId) -> Callable[[RegisterDescr
             return DeviceAddress(private_address=0xFFE00000)
         elif isinstance(register_description, DebugRegisterDescription):
             return DeviceAddress(private_address=0xFFB12000, noc_address=0xFFB12000)
+        elif isinstance(register_description, PicRegisterDescription):
+            return DeviceAddress(private_address=0xFFB13000, noc_address=0xFFB13000)
         elif noc_id == NocId.NOC0:
             return get_niu_register_base_address_callable(
                 DeviceAddress(private_address=0xFFB20000, noc_address=0xFFB20000)
@@ -76,7 +79,7 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
             size=0x1000, address=DeviceAddress(private_address=0xFFB12000, noc_address=0xFFB12000)
         )
         self.pic_regs = MemoryBlock(
-            size=0x38, address=DeviceAddress(private_address=0xFFB13000, noc_address=0xFFB13000)
+            size=0x138, address=DeviceAddress(private_address=0xFFB13000, noc_address=0xFFB13000)
         )
         self.riscv_pcs = MemoryBlock(
             size=0x14, address=DeviceAddress(private_address=0xFFB13138, noc_address=0xFFB13138)
@@ -253,11 +256,17 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
     def _update_memory_maps(self):
         private_memory_unsafe_reason = "Risc data private memory is marked unsafe due to potential blackhole hardware bug, see tt-exalens:#907/#908."
         trisc2_unsafe_reason = "Trisc2 debug reads are marked unsafe due to a blackhole hardware bug that returns wrong data at some addresses, see tt-exalens:#528."
+        pic_regs_unsafe_reason = "The SW_INT registers are marked unsafe to read because reading one clears a raised software interrupt, see tt-isa-documentation BlackholeA0/TensixTile/PIC.md."
         self.noc_memory_map.initialize_blocks(
             [
                 MemoryMapBlockInfo("l1", self.l1, safe_to_write=True),
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
-                MemoryMapBlockInfo("pic_regs", self.pic_regs),
+                MemoryMapBlockInfo(
+                    "pic_regs",
+                    self.pic_regs,
+                    safe_to_read=lambda address, num_bytes: address + num_bytes <= 0xFFB13018 or address >= 0xFFB13098,
+                    unsafe_reason=pic_regs_unsafe_reason,
+                ),
                 MemoryMapBlockInfo("riscv_pcs", self.riscv_pcs),
                 MemoryMapBlockInfo("brisc.data_private_memory", self.brisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("brisc").is_in_reset(), unsafe_reason=private_memory_unsafe_reason),  # type: ignore
                 MemoryMapBlockInfo("ncrisc.data_private_memory", self.ncrisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("ncrisc").is_in_reset(), unsafe_reason=private_memory_unsafe_reason),  # type: ignore
@@ -276,7 +285,12 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
                 MemoryMapBlockInfo("data_private_memory", self.brisc.data_private_memory, safe_to_write=True, access_check=lambda: not self.get_risc_debug("brisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("tdma_regs", self.tdma_regs, safe_to_read=False),
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
-                MemoryMapBlockInfo("pic_regs", self.pic_regs),
+                MemoryMapBlockInfo(
+                    "pic_regs",
+                    self.pic_regs,
+                    safe_to_read=lambda address, num_bytes: address + num_bytes <= 0xFFB13018 or address >= 0xFFB13098,
+                    unsafe_reason=pic_regs_unsafe_reason,
+                ),
                 MemoryMapBlockInfo("riscv_pcs", self.riscv_pcs),
                 MemoryMapBlockInfo("ncrisc.data_private_memory", self.ncrisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("ncrisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("trisc0.data_private_memory", self.trisc0.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("trisc0").is_in_reset()),  # type: ignore
@@ -360,7 +374,12 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
                 MemoryMapBlockInfo("data_private_memory", self.trisc0.data_private_memory, safe_to_write=True, access_check=lambda: not self.get_risc_debug("trisc0").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("tdma_regs", self.tdma_regs, safe_to_read=False),
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
-                MemoryMapBlockInfo("pic_regs", self.pic_regs),
+                MemoryMapBlockInfo(
+                    "pic_regs",
+                    self.pic_regs,
+                    safe_to_read=lambda address, num_bytes: address + num_bytes <= 0xFFB13018 or address >= 0xFFB13098,
+                    unsafe_reason=pic_regs_unsafe_reason,
+                ),
                 MemoryMapBlockInfo("riscv_pcs", self.riscv_pcs),
                 MemoryMapBlockInfo("brisc.data_private_memory", self.brisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("brisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("ncrisc.data_private_memory", self.ncrisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("ncrisc").is_in_reset()),  # type: ignore
@@ -429,7 +448,12 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
                 MemoryMapBlockInfo("data_private_memory", self.trisc1.data_private_memory, safe_to_write=True, access_check=lambda: not self.get_risc_debug("trisc1").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("tdma_regs", self.tdma_regs, safe_to_read=False),
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
-                MemoryMapBlockInfo("pic_regs", self.pic_regs),
+                MemoryMapBlockInfo(
+                    "pic_regs",
+                    self.pic_regs,
+                    safe_to_read=lambda address, num_bytes: address + num_bytes <= 0xFFB13018 or address >= 0xFFB13098,
+                    unsafe_reason=pic_regs_unsafe_reason,
+                ),
                 MemoryMapBlockInfo("riscv_pcs", self.riscv_pcs),
                 MemoryMapBlockInfo("brisc.data_private_memory", self.brisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("brisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("ncrisc.data_private_memory", self.ncrisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("ncrisc").is_in_reset()),  # type: ignore
@@ -498,7 +522,12 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
                 MemoryMapBlockInfo("data_private_memory", self.trisc2.data_private_memory, safe_to_read=lambda address, num_bytes: address % 16 + num_bytes <= 8, safe_to_write=True, access_check=lambda: not self.get_risc_debug("trisc2").is_in_reset(), unsafe_reason=trisc2_unsafe_reason),  # type: ignore
                 MemoryMapBlockInfo("tdma_regs", self.tdma_regs, safe_to_read=False),
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
-                MemoryMapBlockInfo("pic_regs", self.pic_regs),
+                MemoryMapBlockInfo(
+                    "pic_regs",
+                    self.pic_regs,
+                    safe_to_read=lambda address, num_bytes: address + num_bytes <= 0xFFB13018 or address >= 0xFFB13098,
+                    unsafe_reason=pic_regs_unsafe_reason,
+                ),
                 MemoryMapBlockInfo("riscv_pcs", self.riscv_pcs),
                 MemoryMapBlockInfo("brisc.data_private_memory", self.brisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("brisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("ncrisc.data_private_memory", self.ncrisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("ncrisc").is_in_reset()),  # type: ignore
@@ -568,7 +597,12 @@ class BlackholeFunctionalWorkerBlock(BlackholeNocBlock):
                 MemoryMapBlockInfo("l1", self.l1, safe_to_write=True),
                 MemoryMapBlockInfo("data_private_memory", self.ncrisc.data_private_memory, safe_to_write=True, access_check=lambda: not self.get_risc_debug("ncrisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("debug_regs", self.debug_regs, safe_to_write=True),
-                MemoryMapBlockInfo("pic_regs", self.pic_regs),
+                MemoryMapBlockInfo(
+                    "pic_regs",
+                    self.pic_regs,
+                    safe_to_read=lambda address, num_bytes: address + num_bytes <= 0xFFB13018 or address >= 0xFFB13098,
+                    unsafe_reason=pic_regs_unsafe_reason,
+                ),
                 MemoryMapBlockInfo("riscv_pcs", self.riscv_pcs),
                 MemoryMapBlockInfo("brisc.data_private_memory", self.brisc.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("brisc").is_in_reset()),  # type: ignore
                 MemoryMapBlockInfo("trisc0.data_private_memory", self.trisc0.data_private_memory.just_noc_address(), safe_to_read=False, access_check=lambda: not self.get_risc_debug("trisc0").is_in_reset()),  # type: ignore

@@ -4,6 +4,8 @@
 from functools import cache
 from ttexalens.context import Context, NocId
 from ttexalens.coordinate import OnChipCoordinate
+from ttexalens.device_dump.blackhole import BlackholeDumper
+from ttexalens.exceptions import TTException
 from ttexalens.hardware.blackhole.arc_block import BlackholeArcBlock
 from ttexalens.hardware.blackhole.dram_block import BlackholeDramBlock, BlackholeDramBlockSim
 from ttexalens.hardware.blackhole.eth_block import BlackholeEthBlock
@@ -54,6 +56,39 @@ class BlackholeDevice(Device):
 
     def is_blackhole(self) -> bool:
         return True
+
+    def dump(self, path: str) -> None:
+        # The dump's tiles write to a host buffer, which only a chip on this machine's PCIe can reach.
+        if not self.is_local:
+            raise TTException(f"Device {self.id} cannot be dumped: it is reached through another chip, not over PCIe.")
+        if self._umd_device.is_simulation:
+            raise TTException(f"Device {self.id} cannot be dumped: the dump does not support simulated devices.")
+        if not self._context.file_api.is_local():
+            raise TTException(f"Device {self.id} cannot be dumped through a tt-exalens server.")
+        BlackholeDumper(self).run(path)
+
+    def noc_write_to_locations(
+        self,
+        locations: list[OnChipCoordinate],
+        address: int,
+        data: bytes | bytearray | memoryview,
+        noc_id: NocId | None = None,
+        safe_mode: bool | None = None,
+        register_access: bool | None = None,
+    ) -> None:
+        """
+        Writes the same data at the same address on every location, with one multicast when the locations are all the working Tensix tiles.
+        """
+        # Firmware sets the routers so that a multicast reaches the working Tensix tiles and no other tile
+        # (tt-isa-documentation BlackholeA0/NoC/README.md, "Broadcast receivers").
+        if len(locations) > 1 and set(locations) == set(self.get_block_locations("functional_workers")):
+            if safe_mode if safe_mode is not None else self._context.safe_mode:
+                locations[0].noc_block.noc_memory_map.validate_noc_access(
+                    locations[0], address, len(data), is_write=True
+                )
+            self._umd_device.noc_broadcast_write(noc_id if noc_id is not None else self.active_noc, address, data)
+        else:
+            super().noc_write_to_locations(locations, address, data, noc_id, safe_mode, register_access)
 
     @cache
     def get_block(self, location: OnChipCoordinate) -> NocBlock:

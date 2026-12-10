@@ -7,6 +7,7 @@ from ttexalens.register_store import (
     REGISTER_DATA_TYPE,
     ConfigurationRegisterDescription,
     DebugRegisterDescription,
+    PicRegisterDescription,
     TensixGeneralPurposeRegisterDescription,
     RegisterDescription,
     get_general_purpose_registers,
@@ -743,6 +744,17 @@ register_map: dict[str, RegisterDescription] = {
     "RISCV_DEBUG_REG_DEST_CG_CTRL": DebugRegisterDescription(offset=0x240),
     "RISCV_DEBUG_REG_CG_CTRL_EN": DebugRegisterDescription(offset=0x244),
     "RISCV_DEBUG_REG_CG_KICK": DebugRegisterDescription(offset=0x248),
+    # Interrupt controller, named as in tt-isa-documentation BlackholeA0/TensixTile/PIC.md
+    "BRISC_SW_INT_EN": PicRegisterDescription(offset=0x000),
+    "BRISC_HW_INT_EN": PicRegisterDescription(offset=0x004),
+    "BRISC_INT_NO": PicRegisterDescription(offset=0x008),
+    "NCRISC_SW_INT_EN": PicRegisterDescription(offset=0x00C),
+    "NCRISC_HW_INT_EN": PicRegisterDescription(offset=0x010),
+    "NCRISC_INT_NO": PicRegisterDescription(offset=0x014),
+    "SW_INT": PicRegisterDescription(offset=0x018, size=32 * 4),
+    "HW_INT": PicRegisterDescription(offset=0x098, size=4 * 4),
+    "SW_INT_PC": PicRegisterDescription(offset=0x0A8, size=32 * 4),
+    "HW_INT_PC": PicRegisterDescription(offset=0x128, size=4 * 4),
 }
 
 
