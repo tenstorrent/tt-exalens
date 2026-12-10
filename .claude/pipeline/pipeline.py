@@ -2188,8 +2188,37 @@ def parse_table(text: str, first: str) -> list[dict[str, str]] | None:
     return [dict(zip(columns, line.split())) for line in lines[start + 1 :] if line.strip()]
 
 
+def listed_reservations(path: Path) -> tuple[list[dict[str, str]], dict[str, dict[str, str]]]:
+    """The developer's reservations from a JSON file, for when 'ird list' cannot see them: a list of
+    {"machine", "ssh_port", "arch", "board_types", "ends"}, where "ends" is an ISO 8601 time with its offset."""
+    try:
+        rows = json.loads(path.read_text())
+        reservations, machines = [], {}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for index, row in enumerate(rows, 1):
+            ends = datetime.datetime.fromisoformat(str(row["ends"]).replace("Z", "+00:00"))
+            left = max(0, int((ends - now).total_seconds()))
+            days, rest = divmod(left, 86400)
+            time_left = f"{days}-{rest // 3600:02}:{rest % 3600 // 60:02}:{rest % 60:02}"
+            name = str(row["machine"])
+            reservations.append(
+                {"SELECTION ID": str(index), "MACHINE": name, "SSH PORT": str(row["ssh_port"]), "TIME LEFT": time_left}
+            )
+            machines[name] = {
+                "MACHINE": name,
+                "ARCH": str(row["arch"]),
+                "BOARD TYPES": str(row.get("board_types", "-")),
+            }
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise HardwareError(f"'ird list' replaced by {path}, which could not be read: {error}") from error
+    return reservations, machines
+
+
 def ird_tables() -> tuple[list[dict[str, str]], dict[str, dict[str, str]]]:
-    """The developer's reservations ('ird list') and the architecture of every machine ('ird list-machines')."""
+    """The developer's reservations ('ird list') and the architecture of every machine ('ird list-machines').
+    ISSUE_PIPELINE_RESERVATIONS names a file the developer wrote instead, for when ird cannot see them."""
+    if os.environ.get("ISSUE_PIPELINE_RESERVATIONS"):
+        return listed_reservations(Path(os.environ["ISSUE_PIPELINE_RESERVATIONS"]))
     host, problem = str(HW.get("ird_host", "yyz-ird")), "no output"
     for flag in (" --skip-clusters-check", ""):
         script = f"ird list{flag}; echo @@@@; ird list-machines{flag}"
@@ -2209,7 +2238,10 @@ def ird_tables() -> tuple[list[dict[str, str]], dict[str, dict[str, str]]]:
         if reservations is not None and machines is not None and (reservations or not flag):
             return reservations, {row["MACHINE"]: row for row in machines if "MACHINE" in row}
         problem = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
-    raise HardwareError(f"'ird list' on {host or 'this host'} failed: {problem}")
+    raise HardwareError(
+        f"'ird list' on {host or 'this host'} failed: {problem}. If ird cannot see the reservations, the developer "
+        "can list them in a JSON file and set ISSUE_PIPELINE_RESERVATIONS to its path (README, Hardware)"
+    )
 
 
 def minutes_left(text: str) -> int | None:
