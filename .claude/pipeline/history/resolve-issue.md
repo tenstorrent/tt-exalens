@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-10: in auto mode design findings go to the planner and optional test and code findings to their role, so Gate B leaves nothing open; the orchestrator does not change the pipeline in an auto-mode run, and a hook refuses it.
 - 2026-12-10: papa-apply also applies patches to the history files, and not one that takes a role file over its word limit.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-10: hw-test also runs the new and changed tests with the fix undone; its `**Without the fix:**` line goes into the report and the PR text, and tests that pass without the fix go to the test writer once.

@@ -878,6 +878,14 @@ def report_problems(case_id: str, status: Status | None = None) -> list[str]:
     red = status.get("red") or {}
     if red.get("iteration") == status["iteration"] and "**Without the fix:**" not in text:
         problems.append(f"report.md: add this line under '## Verification': {red_line(red, red_guards(case_id))}")
+    if auto(status):
+        found = sections(text)
+        asks = OPEN_WORDS.search(found.get("Review", "") + "\n" + found.get("Concerns", ""))
+        if asks:
+            problems.append(
+                f"report.md: auto mode leaves nothing for the developer to decide, but Review or Concerns says "
+                f"'{asks.group(0)}': give the decision that was taken, or route the finding (resolve-issue, stage 3)"
+            )
     counted = re.sub(r"^## Decisions\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
     return problems + size_problems("report.md", counted, LIMITS["report_words"])
 
@@ -1514,15 +1522,43 @@ def cmd_approve(args: argparse.Namespace) -> None:
     )
 
 
+def review_round_start(case_id: str) -> float:
+    """When the current review round started: the last advance to reviewing."""
+    started = 0.0
+    for line in (case_dir(case_id) / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "advance" and entry.get("target") == "reviewing":
+            started = datetime.datetime.fromisoformat(entry["time"]).timestamp()
+    return started
+
+
+def open_design_findings(case_id: str) -> list[str]:
+    """The code and outside reviews of the current round that hold design findings the planner has not answered: it
+    has not returned since they were written. In auto mode the planner decides them, and none waits for the developer
+    at Gate B."""
+    case, started = case_dir(case_id), review_round_start(case_id)
+    reviews = [
+        path
+        for path in map(Path, existing(case, "review/*-diff.md", "review/*-outside.md"))
+        if path.stat().st_size > 0 and path.stat().st_mtime >= started
+    ]
+    design = [path for path in reviews if re.search(r"^\W*Level:\W*design\b", path.read_text(), re.M | re.I)]
+    if not design:
+        return []
+    written = max(path.stat().st_mtime for path in design)
+    for line in (case / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "return" and entry.get("role") == "planner":
+            if datetime.datetime.fromisoformat(entry["time"]).timestamp() >= written:
+                return []
+    return [str(path) for path in design]
+
+
 def outside_review_missing(case_id: str) -> str | None:
     """The outside review of the current review round, if it has not been written yet."""
     if not CONFIG.get("outside_review", True):
         return None
-    case, started = case_dir(case_id), 0.0
-    for line in (case / "run.jsonl").read_text().splitlines():
-        entry = json.loads(line)
-        if entry.get("event") == "advance" and entry.get("target") == "reviewing":
-            started = datetime.datetime.fromisoformat(entry["time"]).timestamp()
+    case, started = case_dir(case_id), review_round_start(case_id)
     written = [
         path
         for path in map(Path, existing(case, "review/*-outside.md"))
@@ -1665,6 +1701,15 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     "the verdict is 'full'; build it (advance testing), or let the developer set the verdict to plan-only"
                 )
         else:
+            unanswered = open_design_findings(case_id) if auto(status) else []
+            if unanswered and status["rounds"]["plan_revisions"] < CONFIG["caps"]["plan_revisions"]:
+                die(
+                    "auto mode leaves no design question for Gate B. The planner has not answered the design findings "
+                    f"of {', '.join(unanswered)}: {RUN} advance {case_id} planning, continue the planner ({RUN} spawn "
+                    f"{case_id} planner --resume <its id>), {RUN} advance {case_id} plan_review, approve the plan by "
+                    f"auto, {RUN} advance {case_id} testing, the test writer, {RUN} advance {case_id} implementing, "
+                    "the implementer, then gates, scope-check, hw-test, triage, pr and this advance again"
+                )
             if schema(status) < 2:
                 if not (case / "pr-text.md").is_file():
                     die("pr-text.md is missing")
@@ -2024,6 +2069,11 @@ HW_REASONS = {
     "ird-failed": "'ird list' failed",
     "skipped": "the developer decided to go on without it",
 }
+# words of a report that leave a question for the developer, which auto mode does not
+OPEN_WORDS = re.compile(
+    r"(?i)\b(still open|left open|open for (?:you|the developer|gate b)|for gate b|yours to decide|"
+    r"the developer decides|developer to decide|needs? (?:a|your) decision)\b"
+)
 TEST_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 KEEP_BUILD = ["-e", "/build", "-e", "/build_debug", "-e", "/build_riscv", "-e", "/compile_commands.json"]
 KEEP_BUILD += ["-e", "/ttexalens/_native_ttexalens*"]
@@ -2991,10 +3041,12 @@ def test_methods(source: str) -> dict[tuple[str, str], str]:
 
 
 def red_guards(case_id: str) -> list[str]:
-    """The tests that pass without the change by design, from tests.md's Guards section: 'Class.method' or 'method'."""
+    """The tests that pass without the change by design: the lines of tests.md's Guards section that hold only a test
+    name, 'Class.method' or 'method', as a list item or in backticks or not. Explanations in prose are not read."""
     path = case_dir(case_id) / "tests.md"
     text = sections(path.read_text()).get("Guards", "") if path.is_file() else ""
-    return re.findall(r"\b((?:[A-Za-z_]\w*\.)?test\w*)", text)
+    lines = [re.fullmatch(r"\s*(?:[-*]\s+)?`?((?:[A-Za-z_]\w*\.)?test\w*)`?\s*", line) for line in text.splitlines()]
+    return [match.group(1) for match in lines if match]
 
 
 def guarded(key: str, guards: list[str]) -> bool:
@@ -4550,6 +4602,13 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         reads += existing(case, "feedback/*.md", "review/*-plan.md", "review/*-diff.md", "review/*-outside.md", "ci/*")
         reads += existing(case, "design.md", "plan.md", "tests.md", "impl-report.md")
         output = f"{case / 'design.md'} and {case / 'plan.md'}"
+        answer = open_design_findings(args.case) if status["rounds"]["review"] else []
+        if answer:
+            lines.append(
+                "Answer every design finding of the code review in " + ", ".join(answer) + ": change the design and "
+                "the plan, or keep them and record a Question and Decision bullet under Decisions. In auto mode none "
+                "is left for the developer."
+            )
     elif role == "triager":
         output = str(case / "triage.md")
         lines += [
@@ -5222,10 +5281,58 @@ def read_reason(tool_input: dict[str, Any]) -> str | None:
     )
 
 
+PROTECTED = (".claude", ".github", "AGENTS.md", "CLAUDE.md")
+PROTECTED_TEXT = re.compile(r"(?:^|[\s'\"=/(])(?:\.claude/|\.github/|AGENTS\.md|CLAUDE\.md)")
+WRITING = re.compile(
+    r"(?:^|[\s(])(?:sed\s+(?:-\w+\s+)*-\w*i|perl\s+-\w*i|tee|cp|mv|rm|ln|install|patch|truncate|dd|python3?|"
+    r"git\s+(?:apply|checkout|restore|reset|stash|commit|am|cherry-pick|merge|rebase|rm|mv))\b|>"
+)
+RUN_COMMAND = re.compile(r"^(?:\w+=\S*\s+)*(?:\"?\$\{?CLAUDE_PROJECT_DIR\}?\"?/)?\.claude/pipeline/run\b")
+
+
+def pipeline_edit(tool: str, tool_input: dict[str, Any]) -> str:
+    """The pipeline file or repository instruction an edit or a command would change, or ''."""
+    if tool in ("Edit", "Write", "NotebookEdit"):
+        path = Path(str(tool_input.get("file_path") or tool_input.get("notebook_path") or "/")).resolve()
+        hit = any(inside(path, REPO / name) for name in PROTECTED)
+        return str(path) if hit else ""
+    for part in command_parts(str(tool_input.get("command") or "")):
+        if not RUN_COMMAND.match(part) and PROTECTED_TEXT.search(part) and WRITING.search(part):
+            return part[:120]
+    return ""
+
+
+def command_parts(command: str) -> list[str]:
+    """The simple commands of a shell command line; a here-document stays with the command that reads it."""
+    lines, parts = command.splitlines(), []
+    while lines:
+        line = lines.pop(0)
+        here = re.search(r"<<-?\s*['\"]?(\w+)", line)
+        if here:
+            while lines and lines[0].strip() != here.group(1):
+                line += "\n" + lines.pop(0)
+            lines = lines[1:]
+            parts.append(line.strip())
+            continue
+        parts += [part.strip() for part in re.split(r"&&|\|\||;|\|", line) if part.strip()]
+    return parts
+
+
 def guard_orchestrator(event: dict[str, Any]) -> str | None:
-    """The developer's session, once a pipeline command ran in it: how it may start the roles."""
+    """The developer's session, once a pipeline command ran in it: how it may start the roles, and that an auto-mode
+    run does not change the pipeline."""
     tool_input = event.get("tool_input") or {}
     if event.get("agent_id"):
+        return None
+    if event.get("tool_name") in ("Edit", "Write", "NotebookEdit", "Bash"):
+        changed = pipeline_edit(str(event.get("tool_name")), tool_input)
+        driving = auto_cases(str(event.get("session_id") or "")) if changed else []
+        if driving:
+            return (
+                f"auto mode: case {driving[0]['id']} runs on the pipeline as it is, and the orchestrator does not "
+                f"change it ({changed}). Tell the developer what is needed and why: they change it outside the run, "
+                "or switch the case to guided mode."
+            )
         return None
     if event.get("tool_name") == "AskUserQuestion":
         driving = auto_cases(str(event.get("session_id") or ""))

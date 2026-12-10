@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-10: in auto mode the planner answers the code review's design findings, which used to wait for the developer at Gate B.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-09: a limit is a condition that the step changing the result checks, and a limit case comes only with a case that fails before the change; when no case can fail before the change, the spec says "No test".
 - 2026-12-09: the rule on existing inputs in another build now covers any condition the existing tests do not run under, and an input of the same kind replaces the list of scope, storage, type and build. Why: the wording followed one issue's case; the developer asked for the principle behind it.

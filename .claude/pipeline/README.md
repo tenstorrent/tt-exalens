@@ -44,7 +44,7 @@ The pull request always has the same structure: `Closes #<issue>`; Decisions, ea
 
 ## Review
 
-There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer and the implementer. The round has two reviews: the reviewer checks the diff against the design and the plan, and the outside reviewer sees only the issue and the diff, as a maintainer does, so a premise the plan got wrong does not pass both (`outside_review` in `config.json` turns it off). The report lists each finding as fixed, not changed and why, or still open. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
+There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer and the implementer. The round has two reviews: the reviewer checks the diff against the design and the plan, and the outside reviewer sees only the issue and the diff, as a maintainer does, so a premise the plan got wrong does not pass both (`outside_review` in `config.json` turns it off). The report lists each finding as fixed, not changed and why, or still open. In auto mode nothing stays open: a design finding goes back to the planner, which changes the design or records a decision, then the test writer and the implementer follow; an optional test or code finding goes to its role. The script refuses the report until the planner has answered. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
 
 ## Hardware runs
 
@@ -90,7 +90,7 @@ Auto mode runs until the case is closed, its draft pull request is open and papa
 - **No stops.** Every refusal of the script names what auto mode does instead. A role that cannot decide is told to decide and record its decision. Checks that still fail after three fixes (`caps.fixes`), a checkout that cannot be built, and an agent budget that is used up are listed in the report as accepted failures, and the run goes on. Once code is on the branch, `run finish <case>` closes the case with what exists.
 - **Enforced by hooks.** While the case is open, or its pull request and papa's run are still to do, and no pipeline agent or command runs, a Stop hook in `/resolve-issue` and `/fix-ci` sends the session back to work with the next step, up to `auto_stop_limit` reminders without progress. Questions to you are refused.
 
-Start it with `/resolve-issue <issue link> --auto`. For every new case, set `"mode": "auto"` in `config.json`. A gate you set to `"user"` under `gates` still waits for you. `--auto-b` keeps Gate B for one case (`run mode <case> auto --keep-gate result`): the run asks nothing, takes Gate A, writes the report and the pull request description, and waits for your approval at Gate B.
+Start it with `/resolve-issue <issue link> --auto`. For every new case, set `"mode": "auto"` in `config.json`. A gate you set to `"user"` under `gates` still waits for you. `--auto-b` keeps Gate B for one case (`run mode <case> auto --keep-gate result`): the run asks nothing, takes Gate A, writes the report and the pull request description, and waits for your approval at Gate B. While a session drives an auto-mode case, the orchestrator cannot change the pipeline itself (`.claude/`, `.github/`, `AGENTS.md`): it tells you what it needs.
 
 Three things auto mode cannot take over: Claude Code's permission prompts (run the session in a permission mode that does not prompt), an API error that ends the turn (`/resolve-issue --resume <case>` continues), and an issue link that cannot be fetched. It does not reserve machines either: a target without a reservation is listed in the report as not tested.
 
@@ -180,7 +180,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
 | `triage` | after `hw-test`: tt-metal's triage tests with the case's commit, when the branch changes code tt-metal uses. Only the orchestrator runs it |
 | `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
-| `guard` | a hook in each agent file and command file: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
+| `guard` | a hook in each agent file and command file: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
 | `guard-stop` | a Stop hook in the command files: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
 | `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
 

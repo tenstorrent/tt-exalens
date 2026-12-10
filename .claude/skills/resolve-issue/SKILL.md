@@ -7,7 +7,7 @@ allowed-tools:
   - Bash(.claude/pipeline/run *)
 hooks:
   PreToolUse:
-    - matcher: "Agent|AskUserQuestion"
+    - matcher: "Agent|AskUserQuestion|Edit|Write|NotebookEdit|Bash"
       hooks:
         - type: command
           command: '"${CLAUDE_PROJECT_DIR}"/.claude/pipeline/run guard orchestrator'
@@ -28,7 +28,7 @@ First read `.claude/pipeline/CONSTITUTION.md`. Its rules override this file.
 ## Rules for you
 
 1. You never write code, tests, designs, plans, findings or reviews, and you never read source code to form your own view. You move files between roles.
-2. `.claude/pipeline/run` decides, and its exit code is the truth. When it refuses something, do what its message says. Never work around it and never edit `status.json`.
+2. `.claude/pipeline/run` decides, and its exit code is the truth. When it refuses something, do what its message says. Never work around it and never edit `status.json`. In auto mode never change the pipeline itself: tell the developer what it needs and why.
 3. Run `.claude/pipeline/run spawn ...` before you start any subagent. If it refuses, that role may not start now.
 4. Subagents get file paths, not your summaries. The developer's words reach them verbatim, never paraphrased.
 5. Only the triager, the planner and the reviewer may ask the investigator. You carry their questions unchanged and ask none of your own. When the test writer or the implementer reports a missing fact, that is a gap in the plan, and it goes to the planner.
@@ -124,8 +124,8 @@ The order is fixed: implementation, one review, the comments addressed once. The
    |---|---|
    | Level test | `advance <case> testing`, the test writer, `advance <case> implementing`, the implementer, then gates and scope-check as in step 1. |
    | Level code | `advance <case> implementing`, the implementer, then gates and scope-check as in step 1. |
-   | Level design | Nothing now. It goes into the report as open, and the developer decides at Gate B. |
-   | Level process, or severity optional | Nothing now. They go into the report. |
+   | Level design | Guided: nothing now; the developer decides at Gate B. Auto: `advance <case> planning`, continue the planner, which answers each one, `advance <case> plan_review`, approve by auto, then as for Level test. |
+   | Level process, or severity optional | Into the report. In auto mode an optional test or code finding first goes to its role as for its level. |
 
    With both test and code findings, the test writer goes first. The roles answer each finding in `tests.md` or `impl-report.md`: fixed, or not changed and why.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
@@ -266,10 +266,10 @@ Both documents are for people, so they are short. `advance report_ready` and `pr
     **Not verified:** everything that did not run, such as a target that could not be tested or app docs regeneration.
 
     ## Review
-    The outside reviewer's "Would approve" line. Then each finding of both reviews in one line: fixed, not changed and why, or still open.
+    The outside reviewer's "Would approve" line. Then each finding of both reviews in one line: fixed, not changed and why, or, in guided mode only, still open.
 
     ## Concerns
-    Optional. Deviations from the plan and follow-ups, from impl-report.md.
+    Optional. Deviations from the plan and follow-ups, from impl-report.md. In auto mode no question for the developer.
 
 For a `plan-only` case write only Outcome: what the design proposes, what was not done and why, and the next step.
 
