@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-10: by the developer: a test or code finding that its role did not change because the plan prescribes otherwise goes on once as Level design.
 - 2026-12-10: in auto mode design findings go to the planner and optional test and code findings to their role, so Gate B leaves nothing open; the orchestrator does not change the pipeline in an auto-mode run, and a hook refuses it.
 - 2026-12-10: papa-apply also applies patches to the history files, and not one that takes a role file over its word limit.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
@@ -21,3 +22,4 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 - "Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3
 - "Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, ...": 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-2, 20261209-get-constant-returns-true-2
+- "Why: the test writer and the implementer follow the plan and cannot overrule it, ...": 20261210-get-constant-returns-true-2 (the second decoder beside `ElfVariable::read_value`: `review/01-plan.md` and `review/04-outside.md`, answered in `impl-report.md` as not changed, the plan's choice)

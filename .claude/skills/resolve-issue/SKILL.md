@@ -128,6 +128,8 @@ The order is fixed: implementation, one review, the comments addressed once. The
    | Level process, or severity optional | Into the report. In auto mode an optional test or code finding first goes to its role as for its level. |
 
    With both test and code findings, the test writer goes first. The roles answer each finding in `tests.md` or `impl-report.md`: fixed, or not changed and why.
+
+   A test or code finding that its role did not change because the plan prescribes otherwise then goes on once as Level design. Why: the test writer and the implementer follow the plan and cannot overrule it, and the outside reviewer, which does not see the plan, cannot label such a finding design; a finding that the critique and the outside reviewer both raised was closed as "the plan's choice" without the planner seeing it.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
 5. **tt-metal's triage tests.** When `hw-test` says the branch changes code tt-metal uses, run `.claude/pipeline/run triage <case>` in the background after it passes, and wait for it (see "tt-metal's triage tests"). Failing triage tests go back to the implementer as in step 4, then `hw-test` and `triage` again.
 6. Go to stage 4. Do not start either reviewer again: `advance <case> reviewing` refuses a second round.
