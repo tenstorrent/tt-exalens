@@ -1908,6 +1908,35 @@ def cmd_log(args: argparse.Namespace) -> None:
             f"{record.get('calls')} tool calls, model {record.get('model') or '?'}"
         )
     log_event(args.case, **fields)
+    if args.event == "return" and args.agent:
+        check_outputs(args.case, args.role, record or {"agent": args.agent}, str(args.note or ""))
+
+
+def check_outputs(case_id: str, role: str, record: dict[str, Any], note: str) -> None:
+    """A returning agent's outputs exist: an investigator's final reply is saved when its own Write failed, and any
+    other role that reports done without its file goes back to write it."""
+    missing = unwritten_outputs(record)
+    if not missing:
+        return
+    reply = agent_reply(record).strip()
+    if role == "investigator" and len(reply) > 200 and len(missing) == 1:
+        missing[0].parent.mkdir(parents=True, exist_ok=True)
+        missing[0].write_text(
+            "<!-- Saved by the pipeline from the investigator's final reply: its own Write did not go through. -->\n\n"
+            + reply
+            + "\n"
+        )
+        log_event(case_id, event="saved-reply", role=role, output=str(missing[0]))
+        print(f"the investigator's file was not written; its final reply is saved as {missing[0]}")
+        return
+    if role == "investigator" or not note.lower().startswith("done"):
+        return
+    names = ", ".join(str(path) for path in missing)
+    die(
+        f"the {role} reported done, but did not write {names} after it started; a guard may have refused the "
+        f"Write, and its report says why. Continue the {role} with: 'You did not write {names}. Write it within the "
+        "limits the refusal named, then return again.'"
+    )
 
 
 def provision_problem(case_id: str) -> str | None:
@@ -4455,6 +4484,9 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
             return f"reviewer modes and states: {REVIEW_MODES}; the case is in {state}"
         if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
             return "--after names the unfinished review file that this review continues"
+        unwritten = [name for name in ("design.md", "plan.md") if not (case / name).is_file()]
+        if args.mode == "plan" and unwritten:
+            return f"the planner has not written {' and '.join(unwritten)}: continue the planner to write it first"
     elif role == "outside-reviewer":
         if not CONFIG.get("outside_review", True):
             return "the outside review is off: outside_review in .claude/pipeline/config.json"
@@ -4488,6 +4520,57 @@ def agent_output(record: dict[str, Any]) -> Path | None:
         return None
     match = re.search(r"Write your output to: (/[\w./-]+?\.md)", head)
     return Path(match.group(1)) if match else None
+
+
+def agent_start_and_outputs(record: dict[str, Any]) -> tuple[float | None, list[Path]]:
+    """When an agent started, and the output files its task prompt names."""
+    transcript = agent_transcript_path(record)
+    try:
+        with transcript.open("rb") if transcript else open(os.devnull, "rb") as stream:
+            head = stream.read(20000).decode("utf-8", "replace")
+    except OSError:
+        return None, []
+    first = head.splitlines()[0] if head else ""
+    try:
+        start = parse_time(json.loads(first).get("timestamp")) if first else None
+    except ValueError:
+        start = None
+    named = re.search(r"Write your output to: ([^\\\n]+)", head)
+    return start, [Path(path) for path in re.findall(r"/[\w./-]+?\.md", named.group(1))] if named else []
+
+
+def agent_reply(record: dict[str, Any]) -> str:
+    """The final report of an agent: its hand-back, or the text of its last message."""
+    transcript = agent_transcript_path(record)
+    try:
+        lines = transcript.read_text(errors="replace").splitlines() if transcript else []
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        try:
+            message = json.loads(line).get("message") or {}
+        except ValueError:
+            continue
+        if message.get("role") != "assistant" or not isinstance(message.get("content"), list):
+            continue
+        for block in message["content"]:
+            if block.get("name") == "SubagentHandback":
+                handback = block.get("input")
+                return handback if isinstance(handback, str) else str((handback or {}).get("message") or handback)
+        text = "\n".join(str(block.get("text") or "") for block in message["content"] if block.get("type") == "text")
+        if text.strip():
+            return text
+    return ""
+
+
+def unwritten_outputs(record: dict[str, Any]) -> list[Path]:
+    """The outputs an agent's task named that are missing, empty, or older than the agent."""
+    start, outputs = agent_start_and_outputs(record)
+    return [
+        path
+        for path in outputs
+        if not path.is_file() or path.stat().st_size == 0 or (start is not None and path.stat().st_mtime < start - 5)
+    ]
 
 
 def stopped_midway(record: dict[str, Any]) -> bool:
