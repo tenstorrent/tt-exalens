@@ -114,7 +114,7 @@ After the approval: with the verdict `plan-only`, go to stage 4 and write the sh
 
 ### 3. Implement, review once, address the comments
 
-The order is fixed: implementation, one review, the comments addressed once. There is no second review unless the developer asks for one.
+The order is fixed: implementation, one review, the comments addressed once, then a final outside review of the finished diff. There is no second full review unless the developer asks for one.
 
 1. **Implementation.** Start the implementer. Then run `.claude/pipeline/run build <case>` in the background and wait for it: after a change in `ttexalens/cpp/` or `riscv-src/` it rebuilds the checkout, which can take many minutes. Then run `.claude/pipeline/run gates <case>` and `.claude/pipeline/run scope-check <case>`. If either fails, run `.claude/pipeline/run count <case> fixes` and start the implementer again: it reads the gates log, which names the build log. Put a scope-check failure into a feedback file first. In auto mode, once `count` reports the cap, go on to the next `advance`: the script records what still fails for the report.
 2. **Review.** `.claude/pipeline/run advance <case> reviewing`, then start the reviewer with `--mode diff` and, at the same time, the outside reviewer (`.claude/pipeline/run spawn <case> outside-reviewer`), which sees only the issue and the diff and asks nothing. Carry the reviewer's questions once. Leaving the review round needs both reviews.
@@ -129,10 +129,12 @@ The order is fixed: implementation, one review, the comments addressed once. The
 
    With both test and code findings, the test writer goes first. The roles answer each finding in `tests.md` or `impl-report.md`: fixed, or not changed and why.
 
+   **Final review.** When the branch changed after the review, start the outside reviewer again in state implementing: it reviews the finished diff, and its findings are routed as above. The script requires it before `advance report_ready`, also after a hardware fix, up to `caps.final_review` times. Why: changes made after the only review reached the developer unreviewed.
+
    A test or code finding that its role did not change because the plan prescribes otherwise then goes on once as Level design. Why: the test writer and the implementer follow the plan and cannot overrule it, and the outside reviewer, which does not see the plan, cannot label such a finding design; a finding that the critique and the outside reviewer both raised was closed as "the plan's choice" without the planner seeing it.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
 5. **tt-metal's triage tests.** When `hw-test` says the branch changes code tt-metal uses, run `.claude/pipeline/run triage <case>` in the background after it passes, and wait for it (see "tt-metal's triage tests"). Failing triage tests go back to the implementer as in step 4, then `hw-test` and `triage` again.
-6. Go to stage 4. Do not start either reviewer again: `advance <case> reviewing` refuses a second round.
+6. Go to stage 4. Do not start the reviewer again: `advance <case> reviewing` refuses a second round.
 
 **A disputed test.** If the implementer returns `blocked` because it believes a test is wrong: in guided mode show the developer its justification next to the plan's test spec, and write their ruling verbatim into a feedback file. If the test is wrong: `advance <case> testing` and the test writer. If it stands: the implementer again. In auto mode the test stands: see "Auto mode: no stops".
 
@@ -268,7 +270,7 @@ Both documents are for people, so they are short. `advance report_ready` and `pr
     **Not verified:** everything that did not run, such as a target that could not be tested or app docs regeneration.
 
     ## Review
-    The outside reviewer's "Would approve" line. Then each finding of both reviews in one line: fixed, not changed and why, or, in guided mode only, still open.
+    The last outside review's "Would approve" line. Then each finding of both reviews in one line: fixed, not changed and why, or, in guided mode only, still open.
 
     ## Concerns
     Optional. Deviations from the plan and follow-ups, from impl-report.md. In auto mode no question for the developer.

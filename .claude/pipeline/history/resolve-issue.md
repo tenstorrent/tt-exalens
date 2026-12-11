@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-11: a final outside review of the finished diff runs before the report whenever the branch changed after the review; the script requires it. Why: in attempt 16 of #1308 the tests written after the only review reached Gate B unreviewed.
 - 2026-12-10: by the developer: a test or code finding that its role did not change because the plan prescribes otherwise goes on once as Level design.
 - 2026-12-10: in auto mode design findings go to the planner and optional test and code findings to their role, so Gate B leaves nothing open; the orchestrator does not change the pipeline in an auto-mode run, and a hook refuses it.
 - 2026-12-10: papa-apply also applies patches to the history files, and not one that takes a role file over its word limit.

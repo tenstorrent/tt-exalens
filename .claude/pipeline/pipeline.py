@@ -65,6 +65,7 @@ ROUNDS = (
     "review",
     "hw_runs",
     "red",
+    "final_review",
 )
 MODES = ("guided", "auto")
 TRANSITIONS: dict[str, tuple[str, ...]] = {
@@ -197,6 +198,8 @@ AUTO_CAP = {
     "failures for the report.",
     "hw_runs": "Auto mode: no more hardware runs in this iteration. Go on with the results of the last run: the next "
     "advance records what they miss.",
+    "final_review": "The finished diff had its final reviews. Go on with the next advance, and name in the report's "
+    "Review section the changes made after the last one.",
     "red": "The test writer had its round for tests that pass without the fix. Go on with advance report_ready: the "
     "report's Without the fix line names them.",
 }
@@ -1554,6 +1557,24 @@ def open_design_findings(case_id: str) -> list[str]:
     return [str(path) for path in design]
 
 
+def final_review_missing(case_id: str) -> str:
+    """The commit at the head of a reviewed branch when no finished outside review has seen it: the last outside
+    review ran on an older commit, so the changes made since reach the developer unreviewed. '' when it has."""
+    if not CONFIG.get("outside_review", True):
+        return ""
+    head, seen, started = git(checkout_dir(case_id), "rev-parse", "HEAD"), "", 0.0
+    for line in (case_dir(case_id) / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "spawn" and entry.get("role") == "outside-reviewer":
+            seen, started = entry.get("head", ""), datetime.datetime.fromisoformat(entry["time"]).timestamp()
+    written = [
+        path
+        for path in map(Path, existing(case_dir(case_id), "review/*-outside.md"))
+        if path.stat().st_size > 0 and path.stat().st_mtime >= started
+    ]
+    return "" if seen == head and written else head
+
+
 def outside_review_missing(case_id: str) -> str | None:
     """The outside review of the current review round, if it has not been written yet."""
     if not CONFIG.get("outside_review", True):
@@ -1701,6 +1722,15 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     "the verdict is 'full'; build it (advance testing), or let the developer set the verdict to plan-only"
                 )
         else:
+            final = final_review_missing(case_id) if status["rounds"]["review"] else ""
+            if final and status["rounds"]["final_review"] < CONFIG["caps"]["final_review"]:
+                die(
+                    f"the change at {final[:9]} has not had its final outside review, so changes made after the review "
+                    f"would reach the developer unreviewed: {RUN} spawn {case_id} outside-reviewer, which reviews the "
+                    "finished diff. Route its findings as in stage 3 (test: the test writer; code: the implementer; "
+                    "design: the developer, or the planner in auto mode), then gates, scope-check, hw-test, triage, pr "
+                    "and this advance again"
+                )
             unanswered = open_design_findings(case_id) if auto(status) else []
             if unanswered and status["rounds"]["plan_revisions"] < CONFIG["caps"]["plan_revisions"]:
                 die(
@@ -4423,8 +4453,12 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
     elif role == "outside-reviewer":
         if not CONFIG.get("outside_review", True):
             return "the outside review is off: outside_review in .claude/pipeline/config.json"
-        if state != "reviewing":
-            return f"the outside reviewer works only in state reviewing; the case is in {state}"
+        final = state == "implementing" and status["rounds"]["review"] > 0
+        if state != "reviewing" and not final:
+            return (
+                "the outside reviewer works in state reviewing, and for the final review of the finished diff in "
+                f"implementing after a review round; the case is in {state}"
+            )
         if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
             return "--after names the unfinished review file that this review continues"
     elif role in WRITER_STATES:
@@ -4644,6 +4678,10 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         output = str(target)
         lines += [repository]
         reads = [str(write_diff(args.case))] + existing(case, "issue.md")
+        meta["head"] = git(checkout_dir(args.case), "rev-parse", "HEAD")
+        if status["state"] == "implementing" and not args.after:
+            bump(status, "final_review")
+            save_status(status)
         if args.after:
             lines.append(f"Continue this unfinished review, and do not repeat what it already covers: {args.after}")
     else:

@@ -25,6 +25,7 @@
     "review": 1,
     "hw_runs": 4,
     "red": 1,
+    "final_review": 2,
     "agent_calls": 80
   },
   "hardware": {
@@ -128,6 +129,6 @@
     ".claude/agents/reviewer.md": 2600,
     ".claude/agents/test-writer.md": 2100,
     ".claude/agents/triager.md": 900,
-    ".claude/skills/resolve-issue/SKILL.md": 5100
+    ".claude/skills/resolve-issue/SKILL.md": 5300
   }
 }
