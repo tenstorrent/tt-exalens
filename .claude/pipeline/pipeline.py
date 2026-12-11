@@ -1800,9 +1800,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
             if passing and status["rounds"]["red"] < CONFIG["caps"]["red"]:
                 die(
                     f"these new or changed tests pass without the fix, so they do not show it: {', '.join(passing)}. "
-                    f"{RUN} count {case_id} red, {RUN} advance {case_id} testing, start the test writer (its prompt "
-                    f"names the results), {RUN} advance {case_id} implementing. No implementer: gates, scope-check, "
-                    "hw-test, triage, pr, and this advance again"
+                    + red_route(status)
                 )
         hits = leak_problems(case_id, "public")
         if hits:
@@ -3182,6 +3180,15 @@ def red_guards(case_id: str) -> list[str]:
     return [match.group(1) for match in lines if match]
 
 
+def red_extras(case_id: str) -> list[str]:
+    """Existing tests that should fail without the fix too, although the branch does not change them: the lines of
+    tests.md's 'Without the fix' section that hold only a full unittest name, module.Class.method."""
+    path = case_dir(case_id) / "tests.md"
+    text = sections(path.read_text()).get("Without the fix", "") if path.is_file() else ""
+    pattern = r"\s*(?:[-*]\s+)?`?(test(?:\.\w+)+\.\w+\.test\w*)`?\s*"
+    return [match.group(1) for match in (re.fullmatch(pattern, line) for line in text.splitlines()) if match]
+
+
 def guarded(key: str, guards: list[str]) -> bool:
     return any(key == guard or key.endswith("." + guard) for guard in guards)
 
@@ -3208,6 +3215,12 @@ def red_prepare(status: Status, checkout: Path, head: str) -> dict[str, Any] | N
             known.setdefault(f"{module}.{cls}", []).append(method)
             if old.get((cls, method)) != code:
                 methods.append(f"{module}.{cls}.{method}")
+    for name in red_extras(status["id"]):
+        module, cls, method = name.rsplit(".", 2)
+        new = test_methods(git(checkout, "show", f"{head}:{module.replace('.', '/')}.py", check=False))
+        if (cls, method) in new and name not in methods:
+            known.setdefault(f"{module}.{cls}", [other for (owner, other) in new if owner == cls])
+            methods.append(name)
     if not product or not methods:
         return None
     entries = []
@@ -3415,6 +3428,17 @@ def record_red(
     return red_line(status["red"], guards)
 
 
+def red_route(status: Status) -> str:
+    """The steps that send tests passing without the fix to the test writer, from the state the case is in."""
+    case_id = status["id"]
+    through = f"{RUN} advance {case_id} implementing, " if status["state"] == "report_ready" else ""
+    return (
+        f"{RUN} count {case_id} red, {through}{RUN} advance {case_id} testing, start the test writer (its prompt names "
+        f"the results), {RUN} advance {case_id} implementing. No implementer: gates, scope-check, hw-test, triage, pr, "
+        f"and {RUN} advance {case_id} report_ready again"
+    )
+
+
 def red_problems(status: Status, checkout: Path) -> list[str]:
     """The new or changed tests that pass without the fix on the current commit and are not guards."""
     record = status.get("red") or {}
@@ -3604,8 +3628,7 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
         passing = red_problems(status, checkout)
         if passing:
             print(
-                f"next: these pass without the fix: {', '.join(passing)}. They go to the test writer once: "
-                f"{RUN} advance {args.case} report_ready names the steps"
+                f"next: these pass without the fix: {', '.join(passing)}. They go to the test writer once: {red_route(status)}"
             )
     if failing:
         print(
