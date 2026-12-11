@@ -2000,6 +2000,7 @@ def native_stale(case_id: str) -> bool:
 def cmd_build(args: argparse.Namespace) -> None:
     status, case, checkout = load_status(args.case), case_dir(args.case), checkout_dir(args.case)
     claim(status)
+    log_event(args.case, event="build-start")
     log, notes = numbered(case / "gates", "build.log"), []
     if env_problems(args.case) or native_stale(args.case):
         problem = provision_problem(args.case)
@@ -3483,6 +3484,8 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
     require_clean(checkout)
     head = git(checkout, "rev-parse", "HEAD")
     trial = args.dry_run or args.build_only
+    if not trial:
+        log_event(args.case, event="hardware-start", sha=head)
     own_names, own_commands, own_targets = hw_expected(status, checkout, head)
     if args.skip:
         if auto(status):
@@ -4021,6 +4024,7 @@ def cmd_triage(args: argparse.Namespace) -> None:
             )
         )
         return
+    log_event(args.case, event="triage-start", sha=head)
     try:
         tree, metal, build = triage_tree(status)
         reservations, machines = ird_tables()
@@ -5278,6 +5282,75 @@ def record_accounting(status: Status) -> str:
     return accounting_line(accounting)
 
 
+LONG_STARTS = {"build-start": "build", "hardware-start": "hardware", "triage-start": "triage"}
+LONGEST = 3 * 3600
+
+
+def describe_event(event: dict[str, Any]) -> str:
+    kind, role = str(event.get("event")), str(event.get("role") or "")
+    if kind in ("spawn", "continue"):
+        extra = "".join(f" {key} {event[key]}" for key in ("mode", "asker") if event.get(key))
+        return f"{kind} {role}{extra}"
+    if kind == "return":
+        return f"return {role}: {str(event.get('note') or '')[:60]}"
+    if kind == "advance":
+        return f"advance {event.get('source')} -> {event.get('target')}"
+    if kind == "approve":
+        return f"approve {event.get('gate')} by {event.get('by') or 'developer'}"
+    if kind in ("gates", "build"):
+        return f"{kind} {'ok' if event.get('ok') else 'FAIL'}"
+    if kind in ("hardware", "triage", "hardware-request"):
+        targets = event.get("targets") or {}
+        return f"{kind}: " + ", ".join(f"{target} {state}" for target, state in targets.items())
+    if kind == "without-fix":
+        return f"without the fix: {len(event.get('methods') or {})} test methods"
+    note = event.get("note") or event.get("key") or ""
+    return f"{kind} {role} {note}".replace("  ", " ").strip()
+
+
+def cmd_timeline(args: argparse.Namespace) -> None:
+    """The case's events in UTC, with the pauses: gaps of at least --gap minutes while no agent and no build,
+    hardware or triage run was going on."""
+    case_dir(args.case)
+    events = [json.loads(line) for line in (CASES / args.case / "run.jsonl").read_text().splitlines() if line.strip()]
+    agents: dict[str, list[float]] = {}
+    running: dict[str, float] = {}
+    previous: float | None = None
+    first: float | None = None
+    paused = 0.0
+
+    def stamp(seconds: float) -> str:
+        return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%m-%d %H:%M:%S")
+
+    for event in events:
+        moment = parse_time(event.get("time"))
+        if moment is None:
+            continue
+        first = moment if first is None else first
+        if previous is not None and moment - previous >= args.gap * 60:
+            busy = [start for starts in agents.values() for start in starts] + list(running.values())
+            if not any(previous - start < LONGEST for start in busy):
+                paused += moment - previous
+                print(f"{'':14}   -- pause of {duration(moment - previous)}: {stamp(previous)} to {stamp(moment)}")
+        kind, role = str(event.get("event")), str(event.get("role") or "")
+        if kind in ("spawn", "continue"):
+            agents.setdefault(role, []).append(moment)
+        elif kind == "return" and agents.get(role):
+            agents[role].pop(0)
+        elif kind in LONG_STARTS:
+            running[LONG_STARTS[kind]] = moment
+        elif kind in ("build", "hardware", "hardware-request", "triage"):
+            running.pop("hardware" if kind == "hardware-request" else kind, None)
+        print(f"{stamp(moment)}  {describe_event(event)}")
+        previous = moment
+    if first is not None and previous is not None:
+        print(
+            f"elapsed {duration(previous - first)}, paused {duration(paused)}, "
+            f"active {duration(previous - first - paused)} (pauses: gaps of {args.gap} minutes or more with nothing "
+            "running)"
+        )
+
+
 def cmd_cost(args: argparse.Namespace) -> None:
     accounting = case_accounting(load_status(args.case))
     print(accounting_line(accounting))
@@ -6048,6 +6121,8 @@ def main() -> None:
     sub.add_argument("--ci-log", help="CI log saved by the developer, for a new iteration")
     sub.add_argument("--again", action="store_true", help="reviewing: one more round, because the developer asked")
     command("set", cmd_set, "case", "key", "value", help="set verdict, issue, branch or agent.<role>")
+    sub = command("timeline", cmd_timeline, "case", help="the case's events in UTC, and its pauses")
+    sub.add_argument("--gap", type=int, default=10, help="minutes without anything running that count as a pause")
     sub = command("typecheck", cmd_typecheck, "case", help="mypy and basedpyright on the changed test files")
     sub.add_argument("files", nargs="*")
     sub = command("count", cmd_count, "case", help="count one more round of a capped loop")

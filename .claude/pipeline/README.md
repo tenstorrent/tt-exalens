@@ -180,6 +180,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
 | `triage` | after `hw-test`: tt-metal's triage tests with the case's commit, when the branch changes code tt-metal uses. Only the orchestrator runs it |
 | `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
+| `timeline` | a case's events in UTC with its pauses (`--gap` minutes with no agent, build, hardware or triage run going on), and its active time |
 | `guard` | a hook in each agent file, and for the orchestrator in `.claude/settings.json`: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
 | `guard-stop` | a Stop hook in `.claude/settings.json`: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
 | `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
