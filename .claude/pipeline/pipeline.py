@@ -3622,10 +3622,17 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
                 "Only they decide about a host restart"
             )
     if not failing and not untested:
+        unreached = triage_unreached(status, head, [t for t, result in results.items() if result["state"] in HW_TESTED])
         if triage_needed(status, checkout, head) and metal_triage_problems(status, checkout)[0]:
             print(
                 f"next: every target that could run passed. The branch changes code tt-metal uses: {RUN} triage "
                 f"{args.case} (in the background), then the report"
+            )
+        elif triage_needed(status, checkout, head) and unreached:
+            print(
+                f"next: every target that could run passed. tt-metal's triage could not reach "
+                f"{', '.join(HW_TITLES[t] for t in unreached)} before, and the board answers now: {RUN} triage "
+                f"{args.case} --target {' --target '.join(unreached)} (in the background), then the report"
             )
         else:
             print("next: every target that could run passed; go on to the report")
@@ -3939,6 +3946,19 @@ def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, 
         status["id"], event="triage", sha=sha, tt_metal=metal, targets={t: r["state"] for t, r in results.items()}
     )
     return str(status["metal_triage"]["line"])
+
+
+def triage_unreached(status: Status, head: str, reached: list[str]) -> list[str]:
+    """Targets whose triage run of this commit found the board unreachable or busy, which a later run reached."""
+    record = status.get("metal_triage") or {}
+    results = (record.get("targets") or {}) if record.get("iteration") == status["iteration"] else {}
+    return [
+        target
+        for target in TRIAGE_TARGETS
+        if target in reached
+        and (results.get(target) or {}).get("sha") == head
+        and (results.get(target) or {}).get("state") in ("unreachable", "busy")
+    ]
 
 
 def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], list[str]]:
