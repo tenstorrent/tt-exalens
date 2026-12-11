@@ -71,7 +71,7 @@ A missing result block alone is not a failure. If the role's output file is writ
 ## Carrying questions
 
 1. Only after the asking role has returned `needs-facts` and you have logged that return: for the triager run `.claude/pipeline/run count <case> triage`, for the planner `count <case> investigation`. For the reviewer allow one round per review.
-2. For each question run `.claude/pipeline/run spawn <case> investigator --for triager|planner|reviewer --slug <topic>` and start an investigator with the printed prompt followed by the question, word for word. Start them in parallel. One question per investigator: if a question asks for several things, start one investigator for each. Send no question that only a built file or a run can answer: no investigator reads built files or runs code. When you continue the asker, name each question you did not send. Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file.
+2. For each question run `.claude/pipeline/run spawn <case> investigator --for triager|planner|reviewer --slug <topic>` and start an investigator with the printed prompt followed by the question, word for word. Start them in parallel. Send each question whole to one investigator, as the role wrote it; never split it. Why: split questions came back partial, each part pointing to the others for the rest. Send no question that only a built file or a run can answer: no investigator reads built files or runs code. When you continue the asker, name each question you did not send. Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file.
 3. When all have finished, continue the role that asked.
 
 ## Stages
