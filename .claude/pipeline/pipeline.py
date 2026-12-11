@@ -5545,6 +5545,9 @@ def guard_orchestrator(event: dict[str, Any]) -> str | None:
     return None
 
 
+LONG_COMMANDS = ("build", "gates", "hardware", "without-fix", "triage")
+
+
 def cmd_guard_stop(args: argparse.Namespace) -> None:
     """Stop hook: while an auto-mode case of this session is unfinished and nothing runs, the session goes on."""
     try:
@@ -5557,14 +5560,13 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
     waiting_types = ("subagent", "shell", "workflow", "teammate")
     if any(isinstance(task, dict) and task.get("type") in waiting_types for task in tasks):
         return
-    driving = auto_cases(str(event.get("session_id") or ""))
+    driving = running_auto_cases(str(event.get("session_id") or ""))
     if not driving:
         return
     status = driving[0]
     case_id, state = status["id"], status["state"]
-    if gate_in(state) in kept_gates(status):
-        return
-    events = len((CASES / case_id / "run.jsonl").read_text().splitlines())
+    lines = (CASES / case_id / "run.jsonl").read_text().splitlines()
+    events = len(lines)
     fingerprint = f"{state}:{events}"
     earlier = status.get("auto_stop") or {}
     count = int(earlier.get("count", 0)) + 1 if earlier.get("fingerprint") == fingerprint else 1
@@ -5583,6 +5585,13 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
         f"Auto mode: case {case_id} is not finished (state {state}) and no pipeline agent or command is running, so "
         f"the run goes on. Do not ask the developer and do not wait. Next: {next_step(status)}."
     )
+    last = json.loads(lines[-1]) if lines else {}
+    finished = parse_time(str(last.get("time") or "")) if last.get("event") in LONG_COMMANDS else None
+    if finished and time.time() - finished < 300:
+        reason = (
+            f"Auto mode: case {case_id} is not finished (state {state}). '{last['event']}' finished at "
+            f"{last['time'][11:19]}: read its output if you have not yet, then go on. Next: {next_step(status)}."
+        )
     if count >= 3:
         reason += (
             " The case has not moved since the last reminder. If a step keeps failing, take its auto fallback in "

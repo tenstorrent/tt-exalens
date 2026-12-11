@@ -5,16 +5,6 @@ argument-hint: "[GitHub issue link | issue file | case id | --resume case id] [-
 disable-model-invocation: true
 allowed-tools:
   - Bash(.claude/pipeline/run *)
-hooks:
-  PreToolUse:
-    - matcher: "Agent|AskUserQuestion|Edit|Write|NotebookEdit|Bash"
-      hooks:
-        - type: command
-          command: '"${CLAUDE_PROJECT_DIR}"/.claude/pipeline/run guard orchestrator'
-  Stop:
-    - hooks:
-        - type: command
-          command: '"${CLAUDE_PROJECT_DIR}"/.claude/pipeline/run guard-stop'
 ---
 
 # Issue orchestrator

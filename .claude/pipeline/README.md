@@ -88,7 +88,7 @@ Auto mode runs until the case is closed, its draft pull request is open and papa
 - **Gates.** The script takes a gate when its checks pass, and records the approval as made by `auto`.
 - **Decisions instead of questions.** Every crucial question that guided mode would ask you is answered with the recommendation and recorded as a `- **Question:** ... **Decision:** ...` bullet in the file of the role that decided. `decisions.md` lists them all, so you can review the decisions instead of the whole change. The pull request carries the ones a reviewer needs, which the orchestrator writes in `pr-text.md` from `decisions.md`.
 - **No stops.** Every refusal of the script names what auto mode does instead. A role that cannot decide is told to decide and record its decision. Checks that still fail after three fixes (`caps.fixes`), a checkout that cannot be built, and an agent budget that is used up are listed in the report as accepted failures, and the run goes on. Once code is on the branch, `run finish <case>` closes the case with what exists.
-- **Enforced by hooks.** While the case is open, or its pull request and papa's run are still to do, and no pipeline agent or command runs, a Stop hook in `/resolve-issue` and `/fix-ci` sends the session back to work with the next step, up to `auto_stop_limit` reminders without progress. Questions to you are refused.
+- **Enforced by hooks.** While the case is open, or its pull request and papa's run are still to do, and no pipeline agent or command runs, a Stop hook in `.claude/settings.json` sends the session back to work with the next step, up to `auto_stop_limit` reminders without progress. Questions to you are refused.
 
 Start it with `/resolve-issue <issue link> --auto`. For every new case, set `"mode": "auto"` in `config.json`. A gate you set to `"user"` under `gates` still waits for you. `--auto-b` keeps Gate B for one case (`run mode <case> auto --keep-gate result`): the run asks nothing, takes Gate A, writes the report and the pull request description, and waits for your approval at Gate B. While a session drives an auto-mode case, the orchestrator cannot change the pipeline itself (`.claude/`, `.github/`, `AGENTS.md`): it tells you what it needs.
 
@@ -180,11 +180,11 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
 | `triage` | after `hw-test`: tt-metal's triage tests with the case's commit, when the branch changes code tt-metal uses. Only the orchestrator runs it |
 | `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
-| `guard` | a hook in each agent file and command file: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
-| `guard-stop` | a Stop hook in the command files: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
+| `guard` | a hook in each agent file, and for the orchestrator in `.claude/settings.json`: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
+| `guard-stop` | a Stop hook in `.claude/settings.json`: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
 | `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
 
-The hooks run only in a trusted workspace. To avoid a permission prompt per check, allow `Bash(.claude/pipeline/run *)` in `.claude/settings.local.json`.
+The orchestrator's hooks are in `.claude/settings.json`, so they also guard a session that follows `/resolve-issue` by hand. They run in every session of this repository, and `hook.py` starts the script only in a session that drives a case. A case waiting at a gate the developer kept leaves the session free. `python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'` tests the guards; run it after changing one. The hooks run only in a trusted workspace. To avoid a permission prompt per check, allow `Bash(.claude/pipeline/run *)` in `.claude/settings.local.json`.
 
 ## Changing the pipeline
 
