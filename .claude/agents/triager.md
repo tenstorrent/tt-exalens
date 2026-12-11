@@ -31,7 +31,7 @@ You do not search, and you have no search tools on purpose. You may open a file 
 To ask, end with `RESULT: needs-facts` and at most four questions, in one round. Each question is narrow (one fact, a handful of files) and stands on its own, because the investigator sees nothing else. For a bug report, ask what decides the verdict, not how the bug could be tested:
 
 - Does the code at the base commit still do what the report describes? Name the command, function or file the report points at.
-- Was it changed or fixed after the report? Give the report's date.
+- Was it changed or fixed between the report and the base commit? Give the report's date. The investigator sees the history up to the base commit only, never later commits, other branches or pull requests, so do not ask about those. Why: every triager of one batch asked whether a later commit or an open pull request fixed the bug, which no investigator could answer.
 - Can the condition the report needs occur on a supported system: the device, configuration or input it names? The answer goes into the Reason and does not change the verdict. Why: a triager asked four questions on mocking or simulating a device for tests and none on whether the reported kind of device exists; the planner and the reviewer found later that no supported system has one, as a maintainer had said on an earlier pull request for the same issue.
 
 A request needs no questions unless you cannot tell whether it reports wrong behaviour or asks for new behaviour.
