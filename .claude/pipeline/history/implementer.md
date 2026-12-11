@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-11: the plan is a starting point: the implementer reaches what each step must achieve, may take another way, function or file inside the design, and lists each departure under Deviations; only a change to the design is blocked.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.
 - 2026-12-07: rebuilds with `run build` after a native or kernel change, then runs the plan's device-free checks.
@@ -19,3 +20,4 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 ## Cases behind the rules
 
 - "Why: one-line messages put commits without that line on the branch, where nothing can amend them": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-4
+- "1. Reach what each step must achieve, in order ...": the developer's decision of 2026-12-11

@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-11: design.md has a Limits section: each condition under which a changed function keeps its old result, what a user gets, and why; the design limit went from 300 to 380 words for it. plan.md is a starting point: Files lists what is expected, Steps say what must hold rather than every line, and the test spec lists cases the test writer may depart from.
 - 2026-12-10: in auto mode the planner answers the code review's design findings, which used to wait for the developer at Gate B.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-09: a limit is a condition that the step changing the result checks, and a limit case comes only with a case that fails before the change; when no case can fail before the change, the spec says "No test".
@@ -45,3 +46,5 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "Why: in five cases the first design left out `get_global` or called it unchanged, though a finding listed its call site of the changed `get_constant_value()`, and a review asked for ...": PR #1336, 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3, 20261207-get-constant-constexpr-flag-4, 20261207-get-constant-constexpr-flag-2
 - "Why for the behaviour the issue reports: a plan added a condition that kept `get_global`'s pointer branch reading the `DW_AT_const_expr` flag as a constant, which is the issue's misreading, though ...": PR #1336, 20261208-get-constant-constexpr-flag
 - "Why: twice a revision put a changed result of `get_global` into "API changes" at the critique's request and gave it no case": 20261207-get-constant-constexpr-flag-3, 20261207-get-constant-constexpr-flag-2
+- "## Limits ... why that is right for the user": 20261210-get-constant-returns-true (the limit to base types left `get_enum_value` returning None for enum-typed constexpr variables; the critique asked only for a test of it); 20261209-iss1302 (tests for a limit that could not fail)
+- "**Steps.** Numbered, in execution order: the approach the implementer starts from ...": the developer's decision of 2026-12-11

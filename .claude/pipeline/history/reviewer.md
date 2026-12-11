@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-11: the plan critique checks that each limit under the design's Limits is right for the user, in place of asking for literal steps; the diff review checks the result against the issue and the design, and a test problem the spec asked for is Level test.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-09: plan item 4: a limit is a condition that the step changing the result checks, and a limit case comes only with a case that fails before the change; diff item 3: a problem in a test the spec asked for, or assertions that hold whatever the call returns, is a finding, never a nit.
 - 2026-12-09: plan item 4 checks cases under any condition the existing tests do not run under, not only another build, and flags a design that gives a different result there, not only one that raises.
@@ -41,3 +42,5 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "3. Tests against the plan's test spec: every specified case is present, tests behaviour, and skips where a board lacks the feature. These are findings, never nits, at Level test, ...": 20261207-get-constant-constexpr-flag-4, 20261207-get-constant-constexpr-flag-2
 - "Why for the severity: twice a diff review put a problem in a test the plan had specified among the optional nits, a copied setup and assertions that hold whatever ...": 20261208-get-constant-constexpr-flag-2, 20261209-iss1302
 - "Why: three diff reviews asked for a class decorated with `@parameterized_class`, which holds no tests, or for a method name composed for it, each in a module the case's own ...": 20261207-get-constant-constexpr-flag-2, 20261208-get-constant-constexpr-flag-6, 20261208-get-constant-constexpr-flag
+- "5. Is each limit under the design's Limits right for the user? ...": 20261210-get-constant-returns-true (`review/01-plan.md` asked only for a test of the None result; `review/04-outside.md` asked whether it was intended)
+- "1. The design is met ...": the developer's decision of 2026-12-11; 20261210-get-constant-returns-true-3 (a finding closed as the plan's choice)

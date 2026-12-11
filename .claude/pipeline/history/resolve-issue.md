@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-11: the orchestrator's guard and Stop hook moved to .claude/settings.json; gate failures in test files go to the test writer; `log ... return` checks the role's files; each question goes whole to one investigator; the plan is a starting point, so "the plan says otherwise" no longer answers a finding; the word limit stays 5300.
 - 2026-12-11: a final outside review of the finished diff runs before the report whenever the branch changed after the review; the script requires it. Why: in attempt 16 of #1308 the tests written after the only review reached Gate B unreviewed.
 - 2026-12-10: by the developer: a test or code finding that its role did not change because the plan prescribes otherwise goes on once as Level design.
 - 2026-12-10: in auto mode design findings go to the planner and optional test and code findings to their role, so Gate B leaves nothing open; the orchestrator does not change the pipeline in an auto-mode run, and a hook refuses it.
@@ -24,3 +25,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3
 - "Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, ...": 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-2, 20261209-get-constant-returns-true-2
 - "Why: the test writer and the implementer follow the plan and cannot overrule it, ...": 20261210-get-constant-returns-true-2 (the second decoder beside `ElfVariable::read_value`: `review/01-plan.md` and `review/04-outside.md`, answered in `impl-report.md` as not changed, the plan's choice)
+- "Send each question whole to one investigator ...": replays/batch-20261211-aca-drafts.md (split questions came back partial, each part pointing to the others)
+- "When `gates` says every failure is in a test file ...": 20261210-get-constant-returns-true-3 (two rounds on type errors in test files)
+- "`log <case> <role> return` checks the files ...": replays/batch-20261211-aca-drafts.md (a planner returned done after the guard refused its design.md; two investigators returned their answer as text when Write failed)
+- "The plan is a starting point, so \"the plan says otherwise\" does not answer ...": the developer's decision of 2026-12-11

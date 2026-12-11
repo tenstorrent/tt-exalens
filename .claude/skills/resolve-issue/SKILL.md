@@ -85,7 +85,7 @@ A missing result block alone is not a failure. If the role's output file is writ
 
 ### Gate A: the design is approved
 
-The developer approves `design.md`: what the change achieves, the API it changes and what it adds. The approval also covers `plan.md`, the working plan of the roles, as it stands at that moment.
+The developer approves `design.md`: what the change achieves, the API it changes and what it adds. `plan.md` is the roles' working plan: the test writer and the implementer start from it and may depart from it inside the design, saying why.
 
 **Guided.** Show a link to `design.md`, its hash from `.claude/pipeline/run hash <case> plan`, and at most six lines: the tier and verdict, the critique counts with any open must-address finding, the design's open questions, and a link to `plan.md` for whoever wants the working detail.
 
@@ -121,7 +121,7 @@ The order is fixed: implementation, one review, the comments addressed once, the
 
    **Final review.** When the branch changed after the review, start the outside reviewer again in state implementing: it reviews the finished diff, and its findings are routed as above. The script requires it before `advance report_ready`, also after a hardware fix, up to `caps.final_review` times. Why: changes made after the only review reached the developer unreviewed.
 
-   A test or code finding that its role did not change because the plan prescribes otherwise then goes on once as Level design. Why: the test writer and the implementer follow the plan and cannot overrule it, and the outside reviewer, which does not see the plan, cannot label such a finding design; a finding that the critique and the outside reviewer both raised was closed as "the plan's choice" without the planner seeing it.
+   The plan is a starting point, so "the plan says otherwise" does not answer a test or code finding: its role fixes it. A finding it declines because the design says otherwise goes on once as Level design. Why: a finding that the critique and the outside reviewer both raised was closed as "the plan's choice" without the planner seeing it.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
 5. **tt-metal's triage tests.** When `hw-test` says the branch changes code tt-metal uses, run `.claude/pipeline/run triage <case>` in the background after it passes, and wait for it (see "tt-metal's triage tests"). Failing triage tests go back to the implementer as in step 4, then `hw-test` and `triage` again.
 6. Go to stage 4. Do not start the reviewer again: `advance <case> reviewing` refuses a second round.

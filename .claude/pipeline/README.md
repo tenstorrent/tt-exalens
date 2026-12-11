@@ -27,7 +27,7 @@ The documents written for you are short, and the script refuses them over their 
 | `decisions.md` | | Every question the run answered itself, with the decision and the file it came from | |
 | `pr-description.md` | | The pull request: `Closes #<issue>`, the decisions a reviewer needs, the changes, the sources, the verification | |
 
-`issue.md` is the issue as it was filed, unchanged. The working detail is in `plan.md` (files, steps, test spec), which you do not have to read. The approval of the design also covers the plan as it stood at that moment: neither can change afterwards without a new Gate A.
+`issue.md` is the issue as it was filed, unchanged. The working detail is in `plan.md` (files, steps, test spec), which you do not have to read. The design cannot change afterwards without a new Gate A. The plan is the roles' starting point: the test writer and the implementer may depart from it inside the design, and list each departure under Deviations in their reports.
 
 ## The result: a branch and a draft pull request
 
@@ -173,7 +173,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `spawn` | before any role starts: right state, approved design, allowed requester, budget, session size |
 | `commit` | the test writer commits only `test/`, the implementer never `test/`; the message ends with a `Co-Authored-By` line |
 | `gates` | pre-commit, mypy, basedpyright, lib docs, device-free tests, on the committed state |
-| `scope-check` | changed files against the plan's `## Files` list |
+| `scope-check` | changed files against the plan's `## Files` list and the Deviations the roles reported |
 | `pr` | assembles the PR description and `decisions.md`, scans the pull request for internal information |
 | `open-pr` | pushes the branch without force; opens a draft pull request, or prints a link that opens one |
 | `papa-apply` | applies papa's patches to the role files and their history files, unless a patch takes a file over its word limit; leaves every other patch for you |

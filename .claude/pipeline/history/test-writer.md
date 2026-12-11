@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-11: the plan is a starting point: the test writer writes, places, merges, splits, adds or drops cases as the change needs, and lists each such choice and any test file outside the plan's Files under Deviations; an existing test or kernel input is extended, not repurposed; `run typecheck` before committing; existing tests that should fail without the fix go under `## Without the fix`; new unit-test modules without the device context run as device-free. The word limit went from 2100 to 2200 for these.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-10: device tests get their red check from the hardware run after the implementation, which undoes the fix and keeps the tests and kernels; no `HARDWARE:` line; tests that pass without the change by design are listed under Guards.
 - 2026-12-09: a test writer called again after the implementation asks for no red check, because the fix is already on the branch; rule 5's ban on new helpers and base classes is merged into rule 2.
@@ -28,3 +29,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "Why: a maintainer said a test no hardware can run "doesn't test anything" and asked for the user's call in place of an internal step": PR #1335, PR #1336
 - "Why: red checks run before the implementation found the test kernels without the symbols the implementer adds, so tests failed for a missing symbol and were reported as failing for ...": 20261209-get-constant-returns-true-4, 20261209-get-constant-returns-true-5
 - "Why: `run commit` requires the line, and a one-line message had put a commit without it on the branch, where nothing can amend it": 20261207-get-constant-constexpr-flag-4
+- "The spec is a starting point: write, place, merge, split, add or drop cases ...": the developer's decision of 2026-12-11; 20261210-get-constant-returns-true-3 (a grab-bag constants test the spec asked for, which the test writer could not split)
+- "Change an existing test or kernel input only as far as the change needs ...": 20261210-get-constant-returns-true-3 (`value_test_uint32` turned constexpr in `callstack.cc`, `review/04-outside.md`, declined as the plan's choice)
+- "**Type checks.** Before you commit, run `.claude/pipeline/run typecheck <case>` ...": 20261210-get-constant-returns-true-3 (two extra rounds: mypy and basedpyright errors in `test_debug_symbols.py` that only the implementer's gates found)
+- "An existing test you did not change that should also fail without the fix goes under `## Without the fix` ...": replays/batch-20261211-aca-drafts.md (a test writer asked twice for an old test to be included)

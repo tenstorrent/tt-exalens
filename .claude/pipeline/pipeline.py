@@ -112,7 +112,7 @@ FITS = ("full", "plan-only", "not-agent-fit")
 MARKERS = ("(inferred, confirm)", "(unconfirmed)")
 TRIAGE_VERDICTS = ("feature", "bug-confirmed", "bug-fixed", "bug-unconfirmed")
 TRIAGE_PROCEED = ("feature", "bug-confirmed")
-DESIGN_SECTIONS = ("Scope", "API changes", "New modules and classes")
+DESIGN_SECTIONS = ("Scope", "API changes", "New modules and classes", "Limits")
 DESIGN_OPTIONAL = ("Hardware facts", "Open questions")
 PLAN_SECTIONS = (
     "Files",
@@ -995,12 +995,17 @@ def env_problems(case_id: str) -> list[str]:
 def scope_problems(case_id: str) -> list[str]:
     case, checkout, status = case_dir(case_id), checkout_dir(case_id), load_status(case_id)
     planned = set(plan_files((case / "plan.md").read_text())) if (case / "plan.md").is_file() else set()
+    reported = " ".join(
+        sections((case / name).read_text()).get("Deviations", "")
+        for name in ("impl-report.md", "tests.md")
+        if (case / name).is_file()
+    )
     changed = git(checkout, "diff", "--name-only", status["base_sha"], "HEAD").splitlines()
     docs = branch_docs(status)
     return [
-        f"changed but not in the plan's Files list: {name}"
+        f"changed but neither in the plan's Files list nor named under Deviations in impl-report.md or tests.md: {name}"
         for name in changed
-        if name not in planned and not (docs and name.startswith(docs))
+        if name not in planned and name not in reported and not (docs and name.startswith(docs))
     ]
 
 

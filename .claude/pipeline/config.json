@@ -87,7 +87,7 @@
     "issue_criteria": 5,
     "criterion_words": 30,
     "issue_code_lines": 25,
-    "design_words": 300,
+    "design_words": 380,
     "design_code_lines": 40,
     "plan_words": 2500,
     "plan_code_lines": 150,
@@ -133,7 +133,7 @@
     ".claude/agents/papa.md": 1200,
     ".claude/agents/planner.md": 3600,
     ".claude/agents/reviewer.md": 2600,
-    ".claude/agents/test-writer.md": 2100,
+    ".claude/agents/test-writer.md": 2200,
     ".claude/agents/triager.md": 900,
     ".claude/skills/resolve-issue/SKILL.md": 5300
   }
