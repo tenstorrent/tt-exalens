@@ -110,6 +110,12 @@
     "test.ttexalens.unit_tests.test_search"
   ],
   "workspace_readable": [".claude", ".github", ".venv", "AGENTS.md"],
+  "blind": {
+    "_note": "While this is set, the guard keeps every role but papa away from these (guard_blind). Remove it to turn it off.",
+    "text": "adjordjevic|djordjevic",
+    "paths": ["/localdev/mnikolic/tt-exalens", ".git", ".claude/pipeline/history", "~/.codex"],
+    "glean_apps": ["confluence", "jira", "gdrive", "o365sharepoint", "notion"]
+  },
   "leak_patterns": [
     "\\[internal\\]",
     "atlassian\\.net",

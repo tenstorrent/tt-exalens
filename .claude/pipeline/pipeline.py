@@ -5476,6 +5476,83 @@ def guard_read(role: str, path: Path) -> str | None:
     )
 
 
+BLIND: dict[str, Any] = CONFIG.get("blind") or {}
+GLEAN_TOOL = re.compile(r"mcp__(?:glean_default|claude_ai_Glean)__(\w+)")
+GIT_NETWORK = {"fetch", "pull", "clone", "ls-remote", "remote", "submodule"}
+BLIND_HIDDEN = "hidden from the roles for now ('blind' in config.json): work from your case and its checkout"
+
+
+def blind_roots() -> list[Path]:
+    roots = [Path(os.path.expanduser(name)) for name in BLIND.get("paths", [])]
+    return [root if root.is_absolute() else REPO / root for root in roots]
+
+
+def blind_path(path: Path) -> str | None:
+    root = next((root for root in blind_roots() if inside(path, root)), None)
+    return f"{root} is {BLIND_HIDDEN}" if root else None
+
+
+def blind_bash(command: str) -> str | None:
+    """Every path a command names, and every directory it runs git in, stays outside the hidden places and the
+    developer's repository; git reaches no other repository."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = command.split()
+    cwd, previous, in_git = REPO, "", False
+    for token in tokens:
+        if re.fullmatch(r"[;&|()]+", token):
+            in_git, previous = False, ""
+            continue
+        if token == "git":
+            in_git = True
+        elif in_git and token in GIT_NETWORK:
+            return f"no 'git {token}': other repositories are {BLIND_HIDDEN}"
+        for piece in token.split("="):
+            if not ("/" in piece or piece in (".", "..")):
+                continue
+            path = Path(piece) if piece.startswith("/") else cwd / piece
+            reason = blind_path(path)
+            if reason:
+                return reason
+            directory = previous in ("cd", "-C") or token.startswith(("--git-dir=", "--work-tree="))
+            if directory and inside(path, REPO) and not inside(path, HOME):
+                return f"{path} is the developer's repository, whose branches are {BLIND_HIDDEN}"
+            if previous == "cd":
+                cwd = path
+        previous = token
+    return None
+
+
+def guard_blind(role: str, tool: str, tool_input: dict[str, Any]) -> str | None:
+    """Work the roles must not see, such as someone else's pull requests for the same issues: while config.json names
+    it under 'blind', no role but papa reaches it by a path, a git repository, a name or Glean."""
+    if role == "papa" or not BLIND:
+        return None
+    text = json.dumps(tool_input)
+    if BLIND.get("text") and re.search(BLIND["text"], text, re.IGNORECASE):
+        return f"the input names work that is {BLIND_HIDDEN}"
+    glean = GLEAN_TOOL.fullmatch(tool)
+    if glean:
+        kind, apps = glean.group(1), BLIND.get("glean_apps", [])
+        if kind == "code_search":
+            return f"Glean code search reaches GitHub, which is {BLIND_HIDDEN}, or tt-metal"
+        if kind == "search" and tool_input.get("app") not in apps:
+            return f"set app to one of {', '.join(apps)}: the other Glean apps, GitHub and Slack among them, are {BLIND_HIDDEN}"
+        if kind == "read_document" and re.search(r"github\.com|slack\.com", text):
+            return f"GitHub and Slack documents are {BLIND_HIDDEN}"
+        return None
+    if tool == "Bash":
+        return blind_bash(str(tool_input.get("command") or ""))
+    target = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
+    pattern = str(tool_input.get("pattern") or "")
+    if not target and tool == "Glob" and pattern.startswith("/"):
+        target = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
+    return blind_path(Path(target)) if target else None
+
+
 def guard_bash(role: str, command: str, own: str = "") -> str | None:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -5555,6 +5632,7 @@ def cmd_guard(args: argparse.Namespace) -> None:
     else:
         record = budget_update(args.role, event)
         own, reason = str(record.get("case") or ""), budget_reason(args.role, tool, tool_input, record)
+        reason = reason or guard_blind(args.role, tool, tool_input)
     if reason or args.role == "orchestrator":
         pass
     elif tool == "Bash":
@@ -5620,7 +5698,7 @@ def main() -> None:
     sub.add_argument("--again", action="store_true", help="reviewing: one more round, because the developer asked")
     command("set", cmd_set, "case", "key", "value", help="set verdict, issue, branch or agent.<role>")
     sub = command("count", cmd_count, "case", help="count one more round of a capped loop")
-    sub.add_argument("name", choices=("triage", "investigation", "test_retries", "fixes"))
+    sub.add_argument("name", choices=("triage", "investigation", "test_retries", "fixes", "red"))
     sub = command("log", cmd_log, "case", "role", "event", help="append an event to run.jsonl")
     sub.add_argument("--note")
     sub.add_argument("--agent", help="agent id, to record how large its context got")
