@@ -478,6 +478,11 @@ def auto_cases(session: str) -> list[Status]:
     return sorted(found, key=lambda status: -(CASES / status["id"] / "run.jsonl").stat().st_mtime)
 
 
+def running_auto_cases(session: str) -> list[Status]:
+    """The auto cases of this session that are not waiting for the developer at a gate they kept."""
+    return [status for status in auto_cases(session) if gate_in(status["state"]) not in kept_gates(status)]
+
+
 def closing_step(status: Status) -> str:
     """What is left once a case is closed: the draft pull request of a built case, then papa."""
     if status["state"] != "closed" or schema(status) < 2:
@@ -5321,39 +5326,177 @@ def read_reason(tool_input: dict[str, Any]) -> str | None:
 
 PROTECTED = (".claude", ".github", "AGENTS.md", "CLAUDE.md")
 PROTECTED_TEXT = re.compile(r"(?:^|[\s'\"=/(])(?:\.claude/|\.github/|AGENTS\.md|CLAUDE\.md)")
-WRITING = re.compile(
-    r"(?:^|[\s(])(?:sed\s+(?:-\w+\s+)*-\w*i|perl\s+-\w*i|tee|cp|mv|rm|ln|install|patch|truncate|dd|python3?|"
-    r"git\s+(?:apply|checkout|restore|reset|stash|commit|am|cherry-pick|merge|rebase|rm|mv))\b|>"
-)
-RUN_COMMAND = re.compile(r"^(?:\w+=\S*\s+)*(?:\"?\$\{?CLAUDE_PROJECT_DIR\}?\"?/)?\.claude/pipeline/run\b")
+SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time", "exec", "command"}
+WRAPPERS = {"timeout": 1, "nice": 0, "nohup": 0, "stdbuf": 0, "env": 0, "xargs": 0}
+INTERPRETERS = re.compile(r"(?:python[\d.]*|perl|ruby|node)")
+SHELLS = {"bash", "sh", "zsh"}
+TREE_GIT = {
+    "apply",
+    "checkout",
+    "switch",
+    "restore",
+    "reset",
+    "stash",
+    "commit",
+    "am",
+    "cherry-pick",
+    "merge",
+    "rebase",
+    "pull",
+    "revert",
+    "rm",
+    "mv",
+}
+REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
 
 
-def pipeline_edit(tool: str, tool_input: dict[str, Any]) -> str:
+def pipeline_edit(tool: str, tool_input: dict[str, Any], cwd: Path = REPO) -> str:
     """The pipeline file or repository instruction an edit or a command would change, or ''."""
     if tool in ("Edit", "Write", "NotebookEdit"):
-        path = Path(str(tool_input.get("file_path") or tool_input.get("notebook_path") or "/")).resolve()
-        hit = any(inside(path, REPO / name) for name in PROTECTED)
-        return str(path) if hit else ""
-    for part in command_parts(str(tool_input.get("command") or "")):
-        if not RUN_COMMAND.match(part) and PROTECTED_TEXT.search(part) and WRITING.search(part):
-            return part[:120]
+        path = Path(str(tool_input.get("file_path") or tool_input.get("notebook_path") or "/")).expanduser()
+        return str(path.resolve()) if protected(cwd / path) else ""
+    return shell_edit(str(tool_input.get("command") or ""), cwd)
+
+
+def protected(path: Path) -> bool:
+    return any(inside(path, REPO / name) for name in PROTECTED)
+
+
+def shell_edit(command: str, cwd: Path, depth: int = 0) -> str:
+    """What a shell command line would change among the protected files, judged by the commands it runs rather than
+    by text it quotes: a pipeline command in a note, a here-document or a 'timeout' prefix changes nothing."""
+    if depth > 3:
+        return ""
+    command, inner = substitutions(command)
+    for nested in inner:
+        hit = shell_edit(nested, cwd, depth + 1)
+        if hit:
+            return hit
+    command, bodies = here_documents(command)
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = command.split()
+    variables: dict[str, str] = {}
+    words: list[str] = []
+    for token in tokens + [";"]:
+        if re.fullmatch(r"[;&|()]+", token) or token == "\n":
+            hit = simple_edit(words, bodies, variables, cwd, depth)
+            if hit:
+                return hit
+            if words[:1] == ["cd"] and len(words) > 1:
+                cwd = cwd / Path(expand(words[1], variables)).expanduser()
+            words = []
+        else:
+            words.append(token)
     return ""
 
 
-def command_parts(command: str) -> list[str]:
-    """The simple commands of a shell command line; a here-document stays with the command that reads it."""
-    lines, parts = command.splitlines(), []
+def substitutions(command: str) -> tuple[str, list[str]]:
+    """The command with each $(...) and `...` replaced by a word, and the commands inside them."""
+    inner, out, index = list[str](), list[str](), 0
+    while index < len(command):
+        if command.startswith("$(", index) and not command.startswith("$((", index):
+            depth, end = 1, index + 2
+            while end < len(command) and depth:
+                depth += {"(": 1, ")": -1}.get(command[end], 0)
+                end += 1
+            inner.append(command[index + 2 : end - 1])
+            out.append("SUBSTITUTED")
+            index = end
+        elif command[index] == "`" and "`" in command[index + 1 :]:
+            end = command.index("`", index + 1)
+            inner.append(command[index + 1 : end])
+            out.append("SUBSTITUTED")
+            index = end + 1
+        else:
+            out.append(command[index])
+            index += 1
+    return "".join(out), inner
+
+
+def here_documents(command: str) -> tuple[str, dict[str, str]]:
+    """The command without its here-document bodies, each replaced by a word that names its body."""
+    lines, kept, bodies = command.splitlines(), [], dict[str, str]()
     while lines:
         line = lines.pop(0)
-        here = re.search(r"<<-?\s*['\"]?(\w+)", line)
-        if here:
-            while lines and lines[0].strip() != here.group(1):
-                line += "\n" + lines.pop(0)
+        for match in list(re.finditer(r"<<-?\s*(['\"]?)(\w+)\1", line))[::-1]:
+            name = f"HEREDOC{len(bodies)}"
+            body: list[str] = []
+            while lines and lines[0].strip() != match.group(2):
+                body.append(lines.pop(0))
             lines = lines[1:]
-            parts.append(line.strip())
-            continue
-        parts += [part.strip() for part in re.split(r"&&|\|\||;|\|", line) if part.strip()]
-    return parts
+            bodies[name] = "\n".join(body)
+            line = line[: match.start()] + f"<< {name}" + line[match.end() :]
+        kept.append(line)
+    return " ;\n".join(kept), bodies
+
+
+def expand(word: str, variables: dict[str, str]) -> str:
+    return re.sub(r"\$\{?(\w+)\}?", lambda match: variables.get(match.group(1), match.group(0)), word)
+
+
+def simple_edit(words: list[str], bodies: dict[str, str], variables: dict[str, str], cwd: Path, depth: int) -> str:
+    """What one simple command would change among the protected files, or ''."""
+    words = [expand(word, variables) for word in words]
+    while words and re.fullmatch(r"\w+=.*", words[0]):
+        name, value = words.pop(0).split("=", 1)
+        variables[name] = value
+    while words and (words[0] in SHELL_KEYWORDS or words[0] in WRAPPERS):
+        wrapper = words.pop(0)
+        while words and (words[0].startswith("-") or re.fullmatch(r"\w+=.*", words[0])):
+            words.pop(0)
+        words = words[WRAPPERS.get(wrapper, 0) :]
+    if not words:
+        return ""
+    paths = [cwd / Path(word).expanduser() for word in words]
+    for index, word in enumerate(words[:-1]):
+        if word in REDIRECTS and protected(paths[index + 1]):
+            return f"{words[0]} {word} {words[index + 1]}"
+    heredoc = "\n".join(bodies[word] for word in words if word in bodies)
+    operands = [(word, path) for word, path in zip(words[1:], paths[1:]) if not word.startswith("-")]
+    program, joined = Path(words[0]).name, " ".join(words)[:120]
+    if program == "run" and protected(paths[0]):
+        return ""
+    if program in SHELLS:
+        code = words[words.index("-c") + 1] if "-c" in words[:-1] else heredoc
+        return shell_edit(code, cwd, depth + 1)
+    if INTERPRETERS.fullmatch(program):
+        inline = next((index for index, word in enumerate(words[:-1]) if word in ("-c", "-e", "-pe", "-pie")), None)
+        script = inline is None and len(words) > 1 and not words[1].startswith("-")
+        code = " ".join(words[2:] if script else words[1:]) + "\n" + heredoc
+        return joined if PROTECTED_TEXT.search(code) else ""
+    if program == "sed" and any(re.fullmatch(r"-\w*i\w*|--in-place\S*", word) for word in words):
+        return joined if any(protected(path) for _, path in operands) else ""
+    if program in ("cp", "mv", "install", "ln"):
+        target = words[words.index("-t") + 1] if "-t" in words[:-1] else (operands[-1][0] if operands else "")
+        return joined if target and protected(cwd / Path(target).expanduser()) else ""
+    if program in ("tee", "rm", "rmdir", "truncate", "touch", "patch", "unlink", "chmod"):
+        return joined if any(protected(path) for _, path in operands) else ""
+    if program == "dd":
+        return joined if any(word.startswith("of=") and protected(cwd / word[3:]) for word in words) else ""
+    if program == "git":
+        return git_edit(words, cwd, joined)
+    return ""
+
+
+def git_edit(words: list[str], cwd: Path, joined: str) -> str:
+    """A git command that changes the developer's working tree, and with it the pipeline, or ''."""
+    rest, where = words[1:], cwd
+    while rest and rest[0].startswith("-"):
+        option = rest.pop(0)
+        if option == "-C" and rest:
+            where = where / Path(rest.pop(0)).expanduser()
+        elif option in ("-c", "--git-dir", "--work-tree") and rest:
+            rest.pop(0)
+    if not rest or rest[0] not in TREE_GIT:
+        return ""
+    if any(protected(where / Path(word)) for word in rest[1:] if not word.startswith("-")):
+        return joined
+    in_repo = inside(where, REPO) and not inside(where, HOME)
+    return joined if in_repo else ""
 
 
 def guard_orchestrator(event: dict[str, Any]) -> str | None:
@@ -5363,8 +5506,8 @@ def guard_orchestrator(event: dict[str, Any]) -> str | None:
     if event.get("agent_id"):
         return None
     if event.get("tool_name") in ("Edit", "Write", "NotebookEdit", "Bash"):
-        changed = pipeline_edit(str(event.get("tool_name")), tool_input)
-        driving = auto_cases(str(event.get("session_id") or "")) if changed else []
+        changed = pipeline_edit(str(event.get("tool_name")), tool_input, Path(str(event.get("cwd") or REPO)))
+        driving = running_auto_cases(str(event.get("session_id") or "")) if changed else []
         if driving:
             return (
                 f"auto mode: case {driving[0]['id']} runs on the pipeline as it is, and the orchestrator does not "
@@ -5373,7 +5516,7 @@ def guard_orchestrator(event: dict[str, Any]) -> str | None:
             )
         return None
     if event.get("tool_name") == "AskUserQuestion":
-        driving = auto_cases(str(event.get("session_id") or ""))
+        driving = running_auto_cases(str(event.get("session_id") or ""))
         if driving:
             return (
                 f"auto mode: nobody answers questions while case {driving[0]['id']} runs. Decide yourself, record the "
@@ -5513,7 +5656,7 @@ def blind_bash(command: str) -> str | None:
         for piece in token.split("="):
             if not ("/" in piece or piece in (".", "..")):
                 continue
-            path = Path(piece) if piece.startswith("/") else cwd / piece
+            path = cwd / Path(piece).expanduser()
             reason = blind_path(path)
             if reason:
                 return reason
