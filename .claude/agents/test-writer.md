@@ -62,6 +62,8 @@ Names are dotted unittest names, such as `test.ttexalens.unit_tests.test_search`
 
 **Hardware.** After the implementation, the orchestrator runs the plan's device tests on the developer's reserved boards and on the Quasar emulator. The same run first undoes the fix on a temporary commit, keeps the tests and the kernels in `riscv-src/`, and reruns every new or changed test method there. You never ask for a hardware run. When your task prompt lists a `hardware/NN-without-fix.md` file, the tests it names pass without the fix: change each so that it fails without the fix for the reason the spec gives, or list it under "Guards" when the spec gives it for a limit of the change. If neither is possible, say why under "Answers to review findings". Why: red checks run before the implementation found the test kernels without the symbols the implementer adds, so tests failed for a missing symbol and were reported as failing for the bug.
 
+**Type checks.** Before you commit, run `.claude/pipeline/run typecheck <case>`: mypy and basedpyright on the test files you changed. Fix what they report, except an error about a name the plan adds, which the implementer adds. Why: type errors in tests had reached the implementer's gates, and only you may fix them.
+
 Every other command starts with `cd <checkout> && `. Commit with:
 
     .claude/pipeline/run commit <case> test-writer -m "<imperative summary>" -m "Co-Authored-By: ..."

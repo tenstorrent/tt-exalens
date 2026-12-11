@@ -247,7 +247,7 @@ DENIED_PROGRAMS = {
     "ird": "agents never touch reservations; ask the orchestrator for a hardware run in your final block",
 }
 # the pipeline commands a writing role may run; every other one is the orchestrator's
-AGENT_COMMANDS = ("test", "commit", "gates", "env-check", "scope-check", "status", "lib-docs", "build")
+AGENT_COMMANDS = ("test", "commit", "gates", "typecheck", "env-check", "scope-check", "status", "lib-docs", "build")
 READONLY_GIT = {
     "blame",
     "cat-file",
@@ -2077,10 +2077,11 @@ def cmd_gates(args: argparse.Namespace) -> None:
         if load_only:
             check("changed test modules load", [python, "-c", LOAD_CHECK, *load_only])
     ok = all(state == "ok" for state in checks.values())
+    test_files = failing_test_files(checks, log, checkout)
     path = numbered(case / "gates", "gates.log")
     summary = "\n".join(f"{name}: {state}" for name, state in checks.items())
     path.write_text(f"commit {head}\n{summary}\n\n" + "\n\n".join(log) + "\n")
-    status["gates"] = {"ok": ok, "head": head, "time": now(), "checks": checks, "log": str(path)}
+    status["gates"] = {"ok": ok, "head": head, "time": now(), "checks": checks, "log": str(path), "tests": test_files}
     save_status(status)
     log_event(args.case, event="gates", ok=ok, head=head, checks=checks)
     print(f"{summary}\ngates: {'ok' if ok else 'FAIL'} at {head[:9]}\nlog: {path}")
@@ -2088,7 +2089,60 @@ def cmd_gates(args: argparse.Namespace) -> None:
         for entry in log:
             if "-> exit 0" not in entry.splitlines()[0]:
                 print("\n".join(entry.splitlines()[:1] + entry.splitlines()[1:][-25:]))
+        if test_files:
+            print(
+                f"next: every failure is in a test file ({', '.join(test_files)}), which the test writer owns: "
+                f"{RUN} advance {args.case} testing, {RUN} count {args.case} test_retries, the test writer (its prompt "
+                f"names this log), {RUN} advance {args.case} implementing, then {RUN} gates {args.case} again. The "
+                "implementer starts again only if the gates then fail outside test/."
+            )
         sys.exit(1)
+
+
+TYPE_CHECKS = ("pre-commit", "mypy", "basedpyright")
+
+
+def failing_test_files(checks: dict[str, str], log: list[str], checkout: Path) -> list[str]:
+    """The files the failing checks name, when only checks of code style and types failed and every file they name
+    is a test: the test writer fixes those, since the implementer may not change tests."""
+    failing = [name for name, state in checks.items() if state != "ok"]
+    if not failing or any(name not in TYPE_CHECKS for name in failing):
+        return []
+    files: set[str] = set()
+    for entry in log:
+        if entry.split(":", 1)[0].removeprefix("===== ") not in failing:
+            continue
+        for line in entry.splitlines()[1:]:
+            match = re.match(r"\s*(?:reformatted |Fixing )?(/?[\w.+/-]+\.(?:py|pyi|cc|cpp|h|hpp|md))(?::\d+)?", line)
+            if match and (":" in line[match.end() : match.end() + 2] or line.startswith(("reformatted", "Fixing"))):
+                files.add(
+                    str(Path(match.group(1)).relative_to(checkout))
+                    if match.group(1).startswith("/")
+                    else match.group(1)
+                )
+    named = sorted(name.removeprefix(str(checkout) + "/") for name in files)
+    return named if named and all(name.startswith("test/") for name in named) else []
+
+
+def cmd_typecheck(args: argparse.Namespace) -> None:
+    """mypy and basedpyright on test files: those named, or the ones changed since the base commit."""
+    status, checkout = load_status(args.case), checkout_dir(args.case)
+    files = args.files or [
+        name
+        for name in git(checkout, "diff", "--name-only", status["base_sha"]).splitlines()
+        + git(checkout, "ls-files", "--others", "--exclude-standard").splitlines()
+        if name.startswith("test/") and name.endswith(".py") and (checkout / name).is_file()
+    ]
+    if not files:
+        print("no changed test files to check")
+        return
+    failed = False
+    for tool in ("mypy", "basedpyright"):
+        result = run_cmd([sys.executable, "-m", tool, *files], checkout, check=False, timeout=1800)
+        print(f"===== {tool} -> exit {result.returncode}")
+        print("\n".join((result.stdout + result.stderr).splitlines()[-40:]))
+        failed |= result.returncode != 0
+    sys.exit(1 if failed else 0)
 
 
 def cmd_test(args: argparse.Namespace) -> None:
@@ -4780,6 +4834,10 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         red = status.get("red") or {}
         if role == "test-writer" and red_problems(status, checkout_dir(args.case)) and red.get("summary"):
             reads.append(str(red["summary"]))
+        gates = status.get("gates") or {}
+        if role == "test-writer" and not gates.get("ok", True) and gates.get("tests"):
+            reads.append(str(gates["log"]))
+            lines.append("The gates fail in your test files: fix what the log names in them.")
         if role == "implementer":
             reads += existing(case, "tests.md")
             if status.get("gates") and not status["gates"]["ok"]:
@@ -5932,6 +5990,8 @@ def main() -> None:
     sub.add_argument("--ci-log", help="CI log saved by the developer, for a new iteration")
     sub.add_argument("--again", action="store_true", help="reviewing: one more round, because the developer asked")
     command("set", cmd_set, "case", "key", "value", help="set verdict, issue, branch or agent.<role>")
+    sub = command("typecheck", cmd_typecheck, "case", help="mypy and basedpyright on the changed test files")
+    sub.add_argument("files", nargs="*")
     sub = command("count", cmd_count, "case", help="count one more round of a capped loop")
     sub.add_argument("name", choices=("triage", "investigation", "test_retries", "fixes", "red"))
     sub = command("log", cmd_log, "case", "role", "event", help="append an event to run.jsonl")
