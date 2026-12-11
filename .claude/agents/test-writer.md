@@ -54,7 +54,7 @@ You never call a test runner directly, and you never run anything against a devi
 
     .claude/pipeline/run test <case> <unittest name> [...]
 
-Names are dotted unittest names, such as `test.ttexalens.unit_tests.test_search` or `test.ttexalens.unit_tests.test_search.TestSearch.test_empty`. Device-free modules are run. Every other module is only loaded, which catches import and syntax errors and reports how many tests were collected.
+Names are dotted unittest names, such as `test.ttexalens.unit_tests.test_search` or `test.ttexalens.unit_tests.test_search.TestSearch.test_empty`. Device-free modules are run: those listed in `config.json`, and any module in `test/ttexalens/unit_tests/` that never uses the device context. Every other module is only loaded, which catches import and syntax errors and reports how many tests were collected.
 
 **The red check.** A new test for a bug fix or for new behaviour must fail without the change, for the reason the plan describes: an assertion or a missing name, not a typo. Run each device-free test now, before the implementation, and record the result. A test that passes before the change proves nothing, so fix it or report it. A case the spec gives for a limit of the change passes without it: list that test under "Guards". A test that needs a device gets its red check from the hardware run after the implementation: record it as "checked by the hardware run".
 

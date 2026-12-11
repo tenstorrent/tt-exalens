@@ -1114,8 +1114,21 @@ def test_modules(names: list[str]) -> list[str]:
     ]
 
 
-def device_free(name: str) -> bool:
-    return any(name == module or name.startswith(module + ".") for module in CONFIG["device_free_tests"])
+DEVICE_CONTEXT = re.compile(r"init_\w*test_context|tt_exalens_init|test_base|tt_exalens_lib")
+
+
+def device_free(name: str, checkout: Path | None = None) -> bool:
+    """A test module or test that runs without a device: listed in config.json, or a unit-test module in the checkout
+    that never reaches the device context, such as one a case adds."""
+    if any(name == module or name.startswith(module + ".") for module in CONFIG["device_free_tests"]):
+        return True
+    parts = name.split(".")
+    for end in range(len(parts), 0, -1):
+        path = checkout / Path(*parts[:end]).with_suffix(".py") if checkout else None
+        if path and path.is_file():
+            in_units = "/".join(parts[:end]).startswith("test/ttexalens/unit_tests/")
+            return in_units and not DEVICE_CONTEXT.search(path.read_text(errors="replace"))
+    return False
 
 
 # ---------------------------------------------------------------- commands
@@ -2072,8 +2085,10 @@ def cmd_gates(args: argparse.Namespace) -> None:
                 )
         if any(name.startswith("ttexalens/") for name in changed):
             checks["lib docs"] = lib_docs_state(args.case, checkout, base, log)
-        check("device-free tests", [python, "-m", "unittest", *CONFIG["device_free_tests"]])
-        load_only = [module for module in test_modules(changed) if not device_free(module)]
+        added = [module for module in test_modules(changed) if module not in CONFIG["device_free_tests"]]
+        free = [*CONFIG["device_free_tests"], *[module for module in added if device_free(module, checkout)]]
+        check("device-free tests", [python, "-m", "unittest", *free])
+        load_only = [module for module in test_modules(changed) if not device_free(module, checkout)]
         if load_only:
             check("changed test modules load", [python, "-c", LOAD_CHECK, *load_only])
     ok = all(state == "ok" for state in checks.values())
@@ -2150,8 +2165,8 @@ def cmd_test(args: argparse.Namespace) -> None:
     problems = env_problems(args.case)
     if problems:
         die("the checkout is not ready:\n- " + "\n- ".join(problems))
-    runnable = [name for name in args.names if device_free(name)]
-    load_only = [name for name in args.names if not device_free(name)]
+    runnable = [name for name in args.names if device_free(name, checkout)]
+    load_only = [name for name in args.names if not device_free(name, checkout)]
     failed = False
     if runnable:
         result = run_cmd([sys.executable, "-m", "unittest", "-v", *runnable], checkout, check=False, timeout=3600)
@@ -2477,7 +2492,7 @@ def hw_tests(status: Status, checkout: Path, sha: str, given: list[str]) -> tupl
         names = re.split(r"[\s,]+", listed)
     else:
         changed = git(checkout, "diff", "--name-only", status["base_sha"], sha).splitlines()
-        names = [name for name in test_modules(changed) if not device_free(name)]
+        names = [name for name in test_modules(changed) if not device_free(name, checkout)]
     names = [name.strip("`.") for name in names if name.strip("`.")]
     tracked = set(git(checkout, "ls-tree", "-r", "--name-only", sha, "--", "test").splitlines())
     problems = []
