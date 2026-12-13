@@ -63,7 +63,7 @@ Copy the first line of the repro file into the `Reproduction:` line of `triage.m
 
 # Output
 
-Write `triage.md` in the case directory, at most 300 words:
+Write `triage.md` in the case directory, at most 500 words:
 
     # Triage: <issue title>
 

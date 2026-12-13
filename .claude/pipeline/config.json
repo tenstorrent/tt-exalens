@@ -79,7 +79,7 @@
     "plan_words": 2500,
     "plan_code_lines": 150,
     "findings_words": 1200,
-    "triage_words": 300,
+    "triage_words": 500,
     "report_words": 400,
     "pr_words": 200
   },
