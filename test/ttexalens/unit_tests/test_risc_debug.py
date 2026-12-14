@@ -10,7 +10,11 @@ from test.ttexalens.unit_tests.program_writer import RiscvProgramWriter
 from ttexalens import Context, write_to_device
 from ttexalens.device import Device
 from ttexalens.hardware.baby_risc_debug import BabyRiscDebugWatchpointState, get_register_index
-from ttexalens.hardware.blackhole.baby_risc_debug import BlackholeBabyRiscDebug, riscv_next_instruction_address
+from ttexalens.hardware.blackhole.baby_risc_debug import (
+    BlackholeBabyRiscDebug,
+    BlackholeBabyRiscDebugHardware,
+    riscv_next_instruction_address,
+)
 from ttexalens.exceptions import RiscHaltError
 from ttexalens.memory_access import RiscDebugMemoryAccess
 
@@ -1467,12 +1471,14 @@ class TestDebugging(unittest.TestCase):
         self.program_writer.append_while_true()
         self.program_writer.write_program()
 
+        debug_hardware = self.core_sim.debug_hardware
+        assert isinstance(debug_hardware, BlackholeBabyRiscDebugHardware)
         self.core_sim.set_reset(False)
         self.assertTrue(any(self.core_sim.is_halted() for _ in range(1000)), "Core should be halted.")
         self.assertTrue(self.core_sim.is_ebreak_hit(), "ebreak should be the cause.")
         csr_set = self.core_sim.read_data(noc_addr + 0x0C)
         self.assertEqual(csr_set & 0x40008, 0x40008)
-        self.assertEqual(self.core_sim.debug_hardware.read_csr(0x7C0), csr_set)
+        self.assertEqual(debug_hardware.read_csr(0x7C0), csr_set)
 
         for _ in range(debug_reads):
             self.assertEqual(self.core_sim.risc_debug.read_memory(0x10030), 0xDEB60000)
