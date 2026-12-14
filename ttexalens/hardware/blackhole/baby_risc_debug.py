@@ -88,6 +88,7 @@ class BlackholeBabyRiscDebug(BabyRiscDebug):
 
     def __init__(self, risc_info: BabyRiscInfo, enable_asserts: bool | None = None):
         super().__init__(risc_info, enable_asserts=enable_asserts)
+        self._resume_fallback_warned = False
 
     def step(self):
         # There is a bug in hardware and for blackhole step should be executed twice
@@ -125,9 +126,11 @@ class BlackholeBabyRiscDebug(BabyRiscDebug):
                 next_address = riscv_next_instruction_address(address, instruction, self.debug_hardware.read_gpr)
                 if next_address is not None:
                     return next_address
-        if util.WARN_ENABLED:
+        if util.WARN_ENABLED and not self._resume_fallback_warned:
+            self._resume_fallback_warned = True
             util.WARN(
-                f"{self.risc_info.risc_name} core at {self.location}: cannot derive the instruction after 0x{address:08x}, resuming at the debug-bus PC"
+                f"{self.risc_info.risc_name} core at {self.location}: "
+                f"cannot derive the instruction after 0x{address:08x}, resuming at the debug-bus PC"
             )
         return self.get_pc()
 

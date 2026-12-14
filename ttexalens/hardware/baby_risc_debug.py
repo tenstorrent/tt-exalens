@@ -440,7 +440,8 @@ class BabyRiscDebugHardware:
 
     def read_csr(self, csr_index: int) -> int:
         """
-        Read a control and status register of a halted core through the debug module. Only the Blackhole debug module has this command.
+        Read a control and status register of a halted core through the debug module.
+        Only the Blackhole debug module has this command.
 
         Args:
             csr_index (int): CSR number.
@@ -456,7 +457,8 @@ class BabyRiscDebugHardware:
 
     def write_csr(self, csr_index: int, value: int) -> None:
         """
-        Write a control and status register of a halted core through the debug module. Only the Blackhole debug module has this command.
+        Write a control and status register of a halted core through the debug module.
+        Only the Blackhole debug module has this command.
 
         Args:
             csr_index (int): CSR number.
