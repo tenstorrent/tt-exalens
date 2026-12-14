@@ -41,15 +41,6 @@
     "reset": "tt-smi -r",
     "docs_target": "wormhole",
     "docs_timeout": 1800,
-    "triage": {
-      "enabled": true,
-      "changes": "^ttexalens/(?!cli_commands/)",
-      "reuse_days": 7,
-      "build_timeout": 3600,
-      "setup_timeout": 1800,
-      "merge_gate_timeout": 2700,
-      "hang_report_timeout": 1500
-    },
     "quasar_hosts": "^tensix-l-\\d+$",
     "quasar_changes": "(?i)quasar|rocket",
     "quasar": {

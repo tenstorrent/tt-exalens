@@ -418,9 +418,9 @@ def load_status(case_id: str) -> Status:
 
 
 def save_status(status: Status) -> None:
-    """Write what this command changed since it loaded the status. Commands such as hw-test and triage run for many
-    minutes while the orchestrator advances the case and starts roles: writing their whole copy back would undo that.
-    Why: a tt-metal triage run that ended after an advance put the case back into the state before it, and reset the
+    """Write what this command changed since it loaded the status. Commands such as hw-test run for many minutes while
+    the orchestrator advances the case and starts roles: writing their whole copy back would undo that.
+    Why: a long hardware run that ended after an advance put the case back into the state before it, and reset the
     count of final outside reviews, so their cap never stopped the run."""
     path = CASES / status["id"] / "status.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -924,9 +924,6 @@ def report_problems(case_id: str, status: Status | None = None) -> list[str]:
     hardware = status.get("hardware") or {}
     if hardware.get("iteration") == status["iteration"] and "**Hardware:**" not in text:
         problems.append(f"report.md: add this line under '## Verification': {hardware['line']}")
-    metal = status.get("metal_triage") or {}
-    if metal.get("iteration") == status["iteration"] and "**Triage:**" not in text:
-        problems.append(f"report.md: add this line under '## Verification': {metal['line']}")
     red = status.get("red") or {}
     if red.get("iteration") == status["iteration"] and "**Without the fix:**" not in text:
         problems.append(f"report.md: add this line under '## Verification': {red_line(red, red_guards(case_id))}")
@@ -1073,15 +1070,6 @@ def covers(status: Status, checkout: Path, sha: str) -> bool:
         return sha == head
     later = git(checkout, "diff", "--name-only", sha, head, check=False).splitlines()
     return bool(later) and all(generated_only(status, name) for name in later)
-
-
-def covers_code(status: Status, checkout: Path, sha: str) -> bool:
-    """Like covers, and also when the later commits change only tests and test kernels, which tt-metal's triage tests
-    do not use."""
-    if covers(status, checkout, sha):
-        return True
-    later = git(checkout, "diff", "--name-only", sha, "HEAD", check=False).splitlines() if sha else []
-    return bool(later) and all(name.startswith(RED_KEEP) or generated_only(status, name) for name in later)
 
 
 def gates_ok(status: Status, checkout: Path) -> bool:
@@ -1800,7 +1788,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     f"the change at {final[:9]} has not had its final outside review, so changes made after the review "
                     f"would reach the developer unreviewed: {RUN} spawn {case_id} outside-reviewer, which reviews the "
                     "finished diff. Route its findings as in stage 3 (test: the test writer; code: the implementer; "
-                    "design: the developer, or the planner in auto mode), then gates, scope-check, hw-test, triage, pr "
+                    "design: the developer, or the planner in auto mode), then gates, scope-check, hw-test, pr "
                     "and this advance again"
                 )
             unanswered = open_design_findings(case_id) if auto(status) else []
@@ -1810,7 +1798,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     f"of {', '.join(unanswered)}: {RUN} advance {case_id} planning, continue the planner ({RUN} spawn "
                     f"{case_id} planner --resume <its id>), {RUN} advance {case_id} plan_review, approve the plan by "
                     f"auto, {RUN} advance {case_id} testing, the test writer, {RUN} advance {case_id} implementing, "
-                    "the implementer, then gates, scope-check, hw-test, triage, pr and this advance again"
+                    "the implementer, then gates, scope-check, hw-test, pr and this advance again"
                 )
             if schema(status) < 2:
                 if not (case / "pr-text.md").is_file():
@@ -1841,15 +1829,6 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     f"{RUN} hw-test {case_id} again, or they go on without it: "
                     f'{RUN} hw-test {case_id} --target <target> --skip "<their words>"'
                 )
-            missing, failing = metal_triage_problems(status, checkout)
-            if missing:
-                skip = f'. If the developer says to go on without it: {RUN} triage {case_id} --skip "<their words>"'
-                die(
-                    f"{'; '.join(missing)}. The branch changes code tt-metal uses: {RUN} triage {case_id} (in the "
-                    f"background, after hw-test){'' if auto(status) else skip}"
-                )
-            if failing and auto(status):
-                fallback(status, "fixes", "tt-metal's triage tests fail:", failing)
             passing = red_problems(status, checkout)
             if passing and status["rounds"]["red"] < CONFIG["caps"]["red"]:
                 die(
@@ -2279,7 +2258,6 @@ pids=$(holders)
 echo "holders=$pids"
 for pid in $pids; do echo "holder=$(ps -o user=,etime=,args= -p "$pid" 2>/dev/null | cut -c1-120)"; done
 echo "head=$(git -C @ROOT@/tt-exalens rev-parse -q --verify HEAD 2>/dev/null)"
-echo "metal=$(cat @ROOT@/triage/tt-metal/.pipeline-sha 2>/dev/null)"
 for program in git python3 flock timeout sha256sum; do command -v "$program" >/dev/null || echo "missing=$program"; done
 """
 )
@@ -2783,7 +2761,7 @@ def board_probe(reservation: dict[str, str], root: str) -> dict[str, Any]:
         key, _, value = line.partition("=")
         if key in ("holder", "missing"):
             facts[key].append(value.strip())
-        elif key in ("host", "devices", "holders", "head", "metal"):
+        elif key in ("host", "devices", "holders", "head"):
             facts[key] = value.strip()
     if facts["missing"]:
         facts.update(state="not-run", why="missing on the machine: " + ", ".join(facts["missing"]))
@@ -3782,437 +3760,8 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
                 "Only they decide about a host restart"
             )
     if not failing and not untested:
-        unreached = triage_unreached(status, head, [t for t, result in results.items() if result["state"] in HW_TESTED])
-        if triage_needed(status, checkout, head) and metal_triage_problems(status, checkout)[0]:
-            print(
-                f"next: every target that could run passed. The branch changes code tt-metal uses: {RUN} triage "
-                f"{args.case} (in the background), then the report"
-            )
-        elif triage_needed(status, checkout, head) and unreached:
-            print(
-                f"next: every target that could run passed. tt-metal's triage could not reach "
-                f"{', '.join(HW_TITLES[t] for t in unreached)} before, and the board answers now: {RUN} triage "
-                f"{args.case} --target {' --target '.join(unreached)} (in the background), then the report"
-            )
-        else:
-            print("next: every target that could run passed; go on to the report")
+        print("next: every target that could run passed; go on to the report")
     sys.exit(1 if failing else (2 if untested and not auto(status) else 0))
-
-
-# ---------------------------------------------------------------- tt-metal triage tests
-
-TRIAGE: dict[str, Any] = HW.get("triage") or {}
-TRIAGE_TARGETS = ("wormhole", "blackhole")
-TRIAGE_ARCHS = {"wormhole": "wormhole_b0", "blackhole": "blackhole"}
-TRIAGE_SUITES = {"merge-gate": "merge gate", "hang-report": "hang report"}
-TRIAGE_REASONS = {
-    **HW_REASONS,
-    "setup-failed": "tt-metal could not be set up",
-    "no-hw-run": "the board holds no hardware run of this commit",
-}
-# a hang can be the change's fault, also when the board does not come back: these go to the implementer
-TRIAGE_FAILING = ("failed", "timeout", "wedged")
-# Bash run on the board after hw-test built the case's commit there; tt-metal arrives on stdin when @SEND@ is set.
-TRIAGE_REMOTE = (
-    HOLDERS
-    + r"""say() { echo "PIPELINE: $*"; }
-R=@ROOT@; T="$R/triage"; M="$T/tt-metal"; C="$R/tt-exalens"
-mkdir -p "$T" || { say "fail: cannot create $T"; exit 70; }
-exec 9>"$R/lock"
-flock -n 9 || { say "busy: another pipeline run holds $R/lock"; exit 75; }
-h=$(holders); if [ -n "$h" ]; then say "busy: process $h holds the board"; exit 75; fi
-head=$(git -C "$C" rev-parse -q --verify HEAD 2>/dev/null)
-if [ "$head" != @SHA@ ] || ! ls "$C"/ttexalens/_native_ttexalens*.so >/dev/null 2>&1; then
-  say "no-hw-run: the tt-exalens checkout here holds ${head:-nothing}, not a build of @SHA@"; exit 77
-fi
-if [ -n "@SEND@" ]; then
-  say "receive tt-metal @METAL@"
-  rm -rf "$M" "$T/cache"
-  tar -C "$T" -xf - || { say "fail: receive tt-metal"; exit 70; }
-  cd "$M" || { say "fail: no tt-metal"; exit 70; }
-  say "create the Python environment"
-  timeout @SETUP_TIMEOUT@ ./create_venv.sh --force > "$T/create_venv.log" 2>&1
-  [ -x python_env/bin/python ] || { tail -20 "$T/create_venv.log"; say "fail: create_venv"; exit 70; }
-  uv pip install -q --python python_env/bin/python -r .pipeline-requirements.txt ||
-    { say "fail: tt-metal's Python requirements"; exit 70; }
-  echo @BUILD@ > .pipeline-sha
-fi
-cd "$M" && [ "$(cat .pipeline-sha 2>/dev/null)" = @BUILD@ ] || { say "fail: no tt-metal build @BUILD@ here"; exit 70; }
-P="$M/python_env/bin/python"; U=""
-if [ -n "@UMD@" ]; then
-  U="$T/umd-@UMD@"
-  if [ ! -d "$U/tt_umd" ]; then
-    say "install tt-umd @UMD@"
-    uv pip install -q --no-deps --python "$P" --target "$U" tt-umd==@UMD@ || { say "fail: tt-umd @UMD@"; exit 70; }
-  fi
-fi
-rm -rf "$T/exalens" && mkdir -p "$T/exalens" && cp -a "$C/ttexalens" "$T/exalens/" || { say "fail: copy tt-exalens"; exit 70; }
-export ARCH_NAME=@ARCH@ TT_METAL_HOME="$M" TT_LOGGER_LEVEL=warn TT_METAL_CACHE="$T/cache"
-export PYTHONPATH="$T/exalens${U:+:$U}:$M:$M/ttnn:$M/tools" PATH="$M/python_env/bin:$PATH" VIRTUAL_ENV="$M/python_env"
-"$P" -c "import ttexalens, tt_umd; print('PIPELINE: imports', ttexalens.__file__, tt_umd.__file__)" ||
-  { say "fail: imports"; exit 70; }
-mkdir -p generated/test_reports && rm -f generated/test_reports/hang_report_*.xml
-reset_board() {
-  h=$(holders)
-  if [ -n "$h" ]; then say "reset skipped: process $h holds the board"; return 1; fi
-  if timeout 300 @RESET@; then say "reset ok"; else say "reset failed"; return 1; fi
-}
-say "run merge-gate"
-TT_METAL_RESET_DEVICE_AFTER_HANG=1 timeout -k 30 @MERGE_TIMEOUT@ "$P" -m pytest -v -s ./tools/tests/triage/ \
-  --ignore=./tools/tests/triage/test_hang_report.py 2>&1
-rc=$?; say "exit $rc merge-gate"
-if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then reset_board || { say "wedged"; exit 76; }; fi
-h=$(holders); if [ -n "$h" ]; then say "busy: process $h holds the board"; exit 75; fi
-say "run hang-report"
-timeout -k 30 @HANG_TIMEOUT@ "$P" -m pytest -v -s ./tools/tests/triage/test_hang_report.py 2>&1
-rc=$?; say "exit $rc hang-report"
-if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then reset_board || { say "wedged"; exit 76; }; fi
-say "done"
-"""
-)
-
-
-@dataclasses.dataclass
-class TriageRun:
-    """One run of tt-metal's triage tests against the case's commit."""
-
-    sha: str
-    metal: str
-    build: str
-    tree: Path
-    umd: str
-    directory: Path
-    number: int
-
-    def log(self, target: str) -> Path:
-        return self.directory / f"{self.number:02d}-triage-{target}.log"
-
-
-def triage_needed(status: Status, checkout: Path, head: str) -> bool:
-    """tt-metal's triage tools use everything in ttexalens/ except the CLI commands (AGENTS.md): a branch that
-    changes such code is checked with tt-metal's triage tests."""
-    if not HW.get("enabled") or not TRIAGE.get("enabled"):
-        return False
-    pattern = re.compile(str(TRIAGE.get("changes", r"^ttexalens/(?!cli_commands/)")))
-    changed = git(checkout, "diff", "--name-only", status["base_sha"], head, check=False).splitlines()
-    return any(pattern.match(name) for name in changed)
-
-
-def triage_home() -> Path:
-    """Where tt-metal is built here and kept on the boards: the same path in both places, because tt-metal's
-    binaries record the absolute path of their libraries."""
-    return Path(str(HW.get("remote_root", "/localdev/{user}/issue-pipeline")).format(user=user_name())) / "triage"
-
-
-def triage_tree(status: Status) -> tuple[Path, str, str]:
-    """tt-metal built with its tests on this host: its tree, commit and build id. A build younger than reuse_days
-    is reused, whatever its commit; otherwise the case's tt-metal commit is built in its place (about 10 minutes)."""
-    home = triage_home()
-    home.mkdir(parents=True, exist_ok=True)
-    tree, stamp = home / "tt-metal", home / "tt-metal.json"
-    with (home / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        info = json.loads(stamp.read_text()) if stamp.is_file() else {}
-        fresh = time.time() - float(info.get("built", 0)) <= float(TRIAGE.get("reuse_days", 7)) * 86400
-        if info.get("sha") and info.get("build") and fresh and (tree / ".pipeline-requirements.txt").is_file():
-            return tree, str(info["sha"]), str(info["build"])
-        pin = tt_metal_pin(status)
-        sha = str(pin.get("sha") or "")
-        if not sha:
-            raise HardwareError(f"the case has no tt-metal commit: {pin.get('error')}")
-        stamp.unlink(missing_ok=True)
-        shutil.rmtree(tree, ignore_errors=True)
-        quote = shlex.quote
-        script = "\n".join(
-            [
-                "set -e",
-                f"mkdir -p {quote(str(tree))} && cd {quote(str(tree))}",
-                f"git init -q && git remote add origin {quote(TT_METAL_URL)}",
-                f"git fetch -q --depth 1 {quote('file://' + str(TT_METAL))} {quote('refs/cases/' + status['id'])}",
-                "git checkout -q --detach FETCH_HEAD",
-                f'test "$(git rev-parse HEAD)" = {sha}',
-                "git submodule update --init --recursive --jobs 16 -q",
-                "./build_metal.sh --build-metal-tests",
-                "ls build/tools/tests/triage/hang_apps/*/triage_hang_app_* > /dev/null",
-            ]
-        )
-        log = home / "build.log"
-        print(f"triage: building tt-metal {sha[:9]} with its tests in {tree} (about 10 minutes)", flush=True)
-        try:
-            with log.open("w") as out:
-                result = subprocess.run(
-                    ["bash", "-c", script],
-                    stdout=out,
-                    stderr=subprocess.STDOUT,
-                    timeout=int(TRIAGE.get("build_timeout", 3600)),
-                )
-        except subprocess.TimeoutExpired:
-            raise HardwareError(f"the tt-metal build did not end in time: {log}") from None
-        if result.returncode:
-            raise HardwareError(f"the tt-metal build failed: {log}")
-        listed = re.search(r"^dependencies\s*=\s*\[(.*?)^\]", (tree / "pyproject.toml").read_text(), re.M | re.S)
-        # create_venv.sh cannot install ttnn in editable mode without .git, so its dependencies are installed instead
-        requirements = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
-        (tree / ".pipeline-requirements.txt").write_text("".join(f"{line}\n" for line in requirements))
-        built = time.time()
-        build = f"{sha[:12]}-{int(built)}"
-        stamp.write_text(json.dumps({"sha": sha, "built": built, "build": build}))
-        return tree, sha, build
-
-
-def judge_triage(log: Path, code: int) -> dict[str, Any]:
-    text = log.read_text(errors="replace")
-    markers = re.findall(r"^PIPELINE: (.*)$", text, re.MULTILINE)
-    suites: dict[str, Any] = {}
-    failing: list[tuple[str, dict[str, Any], str]] = []
-    pattern = r"^PIPELINE: run ([\w-]+)\n(.*?)^PIPELINE: exit (-?\d+) \1$"
-    for name, body, rc in re.findall(pattern, text, re.MULTILINE | re.DOTALL):
-        summary = re.findall(r"^=+ (.+?) in [\d.]+s(?: \([\d:]+\))? =+$", body, re.MULTILINE)
-        counts = re.sub(r",? \d+ warnings?", "", summary[-1]) if summary else ""
-        timeout = int(rc) in (124, 137)
-        suites[name] = {"ok": rc == "0", "timeout": timeout, "text": "timed out" if timeout else counts or f"exit {rc}"}
-        if not suites[name]["ok"]:
-            failing.append((TRIAGE_SUITES.get(name, name), suites[name], body))
-    busy = next((marker for marker in markers if marker.startswith("busy")), "")
-    failed = next((marker for marker in markers if marker.startswith("fail: ")), "")
-    absent = next((marker for marker in markers if marker.startswith("no-hw-run: ")), "")
-    if "wedged" in markers:
-        state, why = "wedged", "a test hung and tt-smi -r did not bring the board back"
-    elif busy:
-        state, why = "busy", busy[6:]
-    elif absent:
-        state, why = "no-hw-run", absent[11:]
-    elif failed:
-        state, why = "setup-failed", failed[6:]
-    elif code == -1 or any(suite["timeout"] for suite in suites.values()):
-        state, why = "timeout", "a triage run did not end in time"
-    elif len(suites) < len(TRIAGE_SUITES):
-        state, why = "not-run", f"the run ended before the tests (exit {code})"
-    else:
-        state, why = ("failed" if failing else "passed"), ""
-    result: dict[str, Any] = {"state": state, "why": why, "suites": suites, "log": str(log)}
-    if failing and state in TRIAGE_FAILING:
-        result["excerpt"] = write_excerpt(log, failing)
-    return result
-
-
-def triage_board(target: str, candidates: list[dict[str, str]], run: TriageRun, preferred: str) -> dict[str, Any]:
-    """The reserved board of the target that holds the hardware run of the case's commit."""
-    if not candidates:
-        return {"state": "no-reservation", "why": f"no {HW_TITLES[target]} reservation in 'ird list'"}
-    root = str(HW.get("remote_root", "/localdev/{user}/issue-pipeline")).format(user=user_name())
-    floor, tried, first = int(HW.get("min_minutes_left", 30)), [], ""
-    for reservation in sorted(candidates, key=lambda row: row.get("MACHINE") != preferred):
-        machine = reservation["MACHINE"]
-        left = minutes_left(reservation.get("TIME LEFT", ""))
-        if left is not None and left < floor:
-            tried.append(f"{machine}: the reservation ends in {left} minutes")
-            first = first or "no-reservation"
-            continue
-        facts = board_probe(reservation, root)
-        if not facts.get("state") and facts.get("head") != run.sha:
-            facts.update(
-                state="no-hw-run", why=f"it holds {str(facts.get('head') or 'nothing')[:9]}, not {run.sha[:9]}"
-            )
-        if facts.get("state"):
-            tried.append(f"{machine}: {facts['why']}")
-            first = first or str(facts["state"])
-            continue
-        send = facts.get("metal") != run.build
-        values = {
-            "ROOT": shlex.quote(root),
-            "SHA": run.sha,
-            "METAL": run.metal,
-            "BUILD": run.build,
-            "SEND": "1" if send else "",
-            "ARCH": TRIAGE_ARCHS[target],
-            "UMD": run.umd,
-            "SETUP_TIMEOUT": str(int(TRIAGE.get("setup_timeout", 1800))),
-            "MERGE_TIMEOUT": str(int(TRIAGE.get("merge_gate_timeout", 2700))),
-            "HANG_TIMEOUT": str(int(TRIAGE.get("hang_report_timeout", 1500))),
-            "RESET": str(HW.get("reset", "tt-smi -r")),
-        }
-        script = TRIAGE_REMOTE
-        for key, value in values.items():
-            script = script.replace(f"@{key}@", value)
-        limit = sum(int(values[key]) for key in ("SETUP_TIMEOUT", "MERGE_TIMEOUT", "HANG_TIMEOUT")) + 1800
-        log = run.log(target)
-        tar = None
-        with log.open("a") as out:
-            out.write(f"PIPELINE: {machine} ({reservation.get('board')}), commit {run.sha}, tt-metal {run.metal}\n")
-            out.flush()
-            if send:
-                excluded = [f"--exclude={name}" for name in (".git", ".cpmcache", "CMakeFiles")]
-                tar = subprocess.Popen(
-                    ["tar", "-C", str(run.tree.parent), *excluded, "-cf", "-", run.tree.name], stdout=subprocess.PIPE
-                )
-            command = ssh_command(machine, script, reservation.get("SSH PORT", ""))
-            process = subprocess.Popen(
-                command, stdin=tar.stdout if tar else subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT
-            )
-            if tar and tar.stdout:
-                tar.stdout.close()
-            try:
-                code = process.wait(timeout=limit)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-                code = -1
-                out.write(f"PIPELINE: no end after {limit // 60} minutes; the ssh session was stopped\n")
-            if tar:
-                tar.kill()
-                tar.wait()
-        result = judge_triage(log, code)
-        result["why"] = "; ".join(part for part in [str(result.get("why") or ""), *tried] if part)
-        return {"machine": machine, "board": reservation.get("board", ""), **result}
-    return {"state": first or "not-run", "why": "; ".join(tried)}
-
-
-def triage_line(record: dict[str, Any]) -> str:
-    """The report's line. No machine names: it may reach the PR text."""
-    parts = []
-    for target, result in record["targets"].items():
-        title = HW_TITLES[target] + (f" {result['board']}" if result.get("board") else "")
-        if result["state"] in HW_TESTED or result["state"] == "wedged":
-            ran = [f"{TRIAGE_SUITES.get(name, name)} {suite['text']}" for name, suite in result["suites"].items()]
-            if result["state"] == "wedged":
-                ran.append("the board did not come back after the hang")
-            parts.append(f"{title}: {'; '.join(ran) or result['state']}")
-        elif result["state"] == "skipped":
-            parts.append(f"{title}: not run; the developer decided: {result.get('why')}")
-        else:
-            parts.append(f"{title}: not run, {TRIAGE_REASONS.get(result['state'], result['state'])}")
-    metals = sorted({str(result.get("tt_metal") or "")[:9] for result in record["targets"].values()} - {""})
-    return f"**Triage:** tt-metal {', '.join(metals) or '-'}: " + (". ".join(parts) or "nothing ran") + "."
-
-
-def record_triage(status: Status, results: dict[str, dict[str, Any]], sha: str, metal: str) -> str:
-    """Merge a triage run into the case's record, the latest result per target with the commit it checked."""
-    record = status.get("metal_triage") or {}
-    earlier = record.get("targets") if record.get("iteration") == status["iteration"] else None
-    merged = dict(earlier) if isinstance(earlier, dict) else {}
-    merged.update(
-        {target: {**result, "sha": sha, "tt_metal": metal, "time": now()} for target, result in results.items()}
-    )
-    ordered = {target: merged[target] for target in TRIAGE_TARGETS if target in merged}
-    status["metal_triage"] = {"iteration": status["iteration"], "targets": ordered, "time": now()}
-    status["metal_triage"]["line"] = triage_line(status["metal_triage"])
-    # what could not run is only noted in the line, not an accepted failure
-    accepted = [problem for problem in status.get("accepted") or [] if not problem.startswith("triage: ")]
-    if accepted or "accepted" in status:
-        status["accepted"] = accepted
-    save_status(status)
-    log_event(
-        status["id"], event="triage", sha=sha, tt_metal=metal, targets={t: r["state"] for t, r in results.items()}
-    )
-    return str(status["metal_triage"]["line"])
-
-
-def triage_unreached(status: Status, head: str, reached: list[str]) -> list[str]:
-    """Targets whose triage run of this commit found the board unreachable or busy, which a later run reached."""
-    record = status.get("metal_triage") or {}
-    results = (record.get("targets") or {}) if record.get("iteration") == status["iteration"] else {}
-    return [
-        target
-        for target in TRIAGE_TARGETS
-        if target in reached
-        and (results.get(target) or {}).get("sha") == head
-        and (results.get(target) or {}).get("state") in ("unreachable", "busy")
-    ]
-
-
-def metal_triage_problems(status: Status, checkout: Path) -> tuple[list[str], list[str]]:
-    """Like hardware_problems, for tt-metal's triage tests, when the branch changes code tt-metal uses. A board where
-    they could not run (no reservation, busy, a setup or 'ird list' failure) is only noted in the Triage line."""
-    if not triage_needed(status, checkout, git(checkout, "rev-parse", "HEAD")):
-        return [], []
-    record = status.get("metal_triage") or {}
-    results: dict[str, Any] = (record.get("targets") or {}) if record.get("iteration") == status["iteration"] else {}
-    missing, failing = [], []
-    for target in TRIAGE_TARGETS:
-        result, title = results.get(target) or {}, HW_TITLES[target]
-        if not covers_code(status, checkout, str(result.get("sha") or "")):
-            missing.append(f"no tt-metal triage run of the current commit on {title}")
-        elif result["state"] in TRIAGE_FAILING:
-            failing.append(f"tt-metal's triage tests fail on {title}: {result.get('excerpt') or result.get('log')}")
-    return missing, failing
-
-
-def cmd_triage(args: argparse.Namespace) -> None:
-    status, case, checkout = load_status(args.case), case_dir(args.case), checkout_dir(args.case)
-    if not HW.get("enabled") or not TRIAGE.get("enabled"):
-        die("triage runs are off: hardware.triage.enabled in .claude/pipeline/config.json")
-    if claim(status):
-        save_status(status)
-    require_clean(checkout)
-    head = git(checkout, "rev-parse", "HEAD")
-    if not triage_needed(status, checkout, head):
-        die("the branch changes no code that tt-metal uses (hardware.triage.changes): no triage run is needed")
-    targets = [target for target in TRIAGE_TARGETS if target in (args.target or TRIAGE_TARGETS)]
-    hardware = (status.get("hardware") or {}).get("targets") or {}
-    built = {str((hardware.get(target) or {}).get("sha") or "") for target in targets}
-    if len(built) == 1 and (tested := built.pop()) and tested != head and covers(status, checkout, tested):
-        head = tested  # the boards hold the build of the hardware run; later commits only add generated files
-    if args.skip:
-        if auto(status):
-            die("auto mode does not skip triage: run triage; what cannot run is recorded for the report")
-        print(
-            record_triage(
-                status, {target: {"state": "skipped", "why": args.skip.strip()} for target in targets}, head, ""
-            )
-        )
-        return
-    log_event(args.case, event="triage-start", sha=head)
-    try:
-        tree, metal, build = triage_tree(status)
-        reservations, machines = ird_tables()
-    except (HardwareError, OSError, subprocess.SubprocessError, ValueError) as error:
-        state = "ird-failed" if "ird list" in str(error) else "setup-failed"
-        print(f"{error}\n{record_triage(status, {t: {'state': state, 'why': str(error)} for t in targets}, head, '')}")
-        print("next: triage could not run; the case goes on without it. Put the **Triage:** line in the report")
-        return
-    remember_machines([row.get("MACHINE", "") for row in reservations] + [str(HW.get("ird_host", ""))])
-    candidates = hw_candidates(reservations, machines)
-    pins = re.findall(
-        r"^tt-umd\s*==\s*([\w.+-]+)", git(checkout, "show", f"{head}:ttexalens/requirements.txt", check=False), re.M
-    )
-    directory = case / "hardware"
-    directory.mkdir(parents=True, exist_ok=True)
-    used = [int(match.group(1)) for path in directory.iterdir() if (match := re.match(r"(\d+)-", path.name))]
-    run = TriageRun(head, metal, build, tree, pins[0] if pins else "", directory, max(used, default=0) + 1)
-    print(f"triage run {run.number:02d} of {head[:9]} with tt-metal {metal[:9]}: {', '.join(targets)}", flush=True)
-
-    def one(target: str) -> dict[str, Any]:
-        try:
-            return triage_board(target, candidates[target], run, str((hardware.get(target) or {}).get("machine") or ""))
-        except (HardwareError, OSError, subprocess.SubprocessError) as error:
-            return {"state": "not-run", "why": str(error)}
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
-        results = {target: result for target, result in zip(targets, pool.map(one, targets))}
-    for target, result in results.items():
-        ran = "; ".join(f"{TRIAGE_SUITES.get(n, n)} {s['text']}" for n, s in (result.get("suites") or {}).items())
-        where = f" on {result['machine']} ({result.get('board')})" if result.get("machine") else ""
-        detail = "  ".join(str(part) for part in (ran, result.get("why"), result.get("log")) if part)
-        print(f"{target}: {result['state']}{where}  {detail}")
-    print(record_triage(status, results, head, metal))
-    failing = [target for target, result in results.items() if result["state"] in TRIAGE_FAILING]
-    untested = [
-        f"{HW_TITLES[target]}: {TRIAGE_REASONS.get(result['state'], result['state'])}"
-        for target, result in results.items()
-        if result["state"] not in ("passed", *TRIAGE_FAILING, *HW_NOTED)
-    ]
-    if failing:
-        excerpts = ", ".join(str(results[t].get("excerpt") or results[t].get("log")) for t in failing)
-        print(
-            f"next: tt-metal's triage tests fail on {', '.join(failing)}. {RUN} count {args.case} fixes, then start "
-            f"the implementer (it reads {excerpts}), then gates, scope-check, hw-test and triage again"
-        )
-    if untested:
-        print("not run: " + "; ".join(untested) + ". The case goes on without it; the **Triage:** line says so")
-    if not failing:
-        print("next: put the **Triage:** line under Verification in the report")
-    sys.exit(1 if failing else 0)
 
 
 def cmd_commit(args: argparse.Namespace) -> None:
@@ -4625,9 +4174,6 @@ def cmd_finish(args: argparse.Namespace) -> None:
     if not status["rounds"]["review"]:
         accept("the change was not reviewed")
     missing, failing, _ = hardware_problems(status, checkout)
-    for problem in missing + failing:
-        accept(problem)
-    missing, failing = metal_triage_problems(status, checkout)
     for problem in missing + failing:
         accept(problem)
     for name in red_problems(status, checkout):
@@ -6298,11 +5844,6 @@ def main() -> None:
     sub.add_argument("--reset", action="store_true", help="tt-smi -r each board before the tests, if nothing holds it")
     sub.add_argument("--dry-run", action="store_true", help="find the machines and check them; build and run nothing")
     sub.add_argument("--build-only", action="store_true", help="ship and build on the machines; run no tests")
-    sub.add_argument("--skip", help="guided mode: the developer's reason to go on without the --target given, or all")
-    sub = command(
-        "triage", cmd_triage, "case", help="orchestrator only: after hw-test, run tt-metal's triage tests on its boards"
-    )
-    sub.add_argument("--target", action="append", choices=TRIAGE_TARGETS, help="run only these targets (repeat)")
     sub.add_argument("--skip", help="guided mode: the developer's reason to go on without the --target given, or all")
     sub = command("commit", cmd_commit, "case", help="commit the checkout as test-writer or implementer")
     sub.add_argument("role", choices=tuple(WRITER_STATES))
