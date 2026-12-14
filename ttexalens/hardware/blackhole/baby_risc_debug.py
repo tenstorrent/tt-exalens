@@ -154,11 +154,15 @@ class BlackholeBabyRiscDebug(BabyRiscDebug):
         super().cont()
 
     def _read_saved_csrs(self) -> dict[int, int]:
-        assert isinstance(self.debug_hardware, BlackholeBabyRiscDebugHardware), "Debug hardware is not initialized"
+        assert isinstance(
+            self.debug_hardware, BlackholeBabyRiscDebugHardware
+        ), "Debug hardware is not initialized or is not a BlackholeBabyRiscDebugHardware"
         return {csr: self.debug_hardware.read_csr(csr) for csr in self.CSRS_RESTORED_AFTER_FLUSH}
 
     def _flush_and_restore_csrs(self, pc_address: int, saved_csrs: dict[int, int]) -> None:
-        assert isinstance(self.debug_hardware, BlackholeBabyRiscDebugHardware), "Debug hardware is not initialized"
+        assert isinstance(
+            self.debug_hardware, BlackholeBabyRiscDebugHardware
+        ), "Debug hardware is not initialized or is not a BlackholeBabyRiscDebugHardware"
         self.debug_hardware.flush(pc_address)
         for csr, value in saved_csrs.items():
             self.debug_hardware.write_csr(csr, value)
