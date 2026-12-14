@@ -302,6 +302,13 @@ class BabyRiscDebugHardware:
                     util.DEBUG(f"Reading from RiscV debug registers failed (debug read valid bit is set to 0).")
         return self.__read(self.RISC_DBG_STATUS1)
 
+    # Exposing the methods for sub-classes to use.
+    def _riscv_write(self, reg_addr: int, value: int) -> None:
+        self.__riscv_write(reg_addr, value)
+
+    def _riscv_read(self, reg_addr: int) -> int:
+        return self.__riscv_read(reg_addr)
+
     def enable_debug(self):
         if util.TRACE_ENABLED:
             util.TRACE("  enable_debug()")
@@ -531,13 +538,16 @@ class BabyRiscDebugHardware:
 
 
 class BabyRiscDebug(RiscDebug):
+    # Class of the debug hardware object. An architecture whose debug module has commands of its own overrides it.
+    DEBUG_HARDWARE_CLASS: type[BabyRiscDebugHardware] = BabyRiscDebugHardware
+
     def __init__(self, risc_info: BabyRiscInfo, enable_asserts: bool | None = None):
         super().__init__(RiscLocation(risc_info.noc_block.location, risc_info.neo_id, risc_info.risc_name), risc_info)
         register_store = risc_info.noc_block.get_register_store(neo_id=risc_info.neo_id)
         self.baby_risc_info = risc_info
         self.register_store = register_store
         self.debug_hardware = (
-            BabyRiscDebugHardware(register_store, risc_info, enable_asserts=enable_asserts)
+            self.DEBUG_HARDWARE_CLASS(register_store, risc_info, enable_asserts=enable_asserts)
             if risc_info.debug_hardware_present
             else None
         )
