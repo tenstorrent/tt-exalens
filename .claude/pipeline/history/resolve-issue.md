@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: by the developer: the blind guard for replays is gone; git's network commands stay refused for every role.
 - 2026-12-14: by the developer: tt-metal's triage tests no longer run in a case: no `triage` after `hw-test`, no `**Triage:**` line, and `advance report_ready` does not ask for them. Why: tt-metal pins the tt-exalens version its triage uses, so a check before that pin moves is enough; in 33 runs across 17 cases they never failed because of a change, and each case spent 6 to 20 minutes of both boards on them.
 - 2026-12-14: long commands such as `hw-test` save only what they changed in status.json, merged with what changed meanwhile. Why: in #1266 a run that ended after an advance put the case back into its earlier state and reset the count of final outside reviews.
 - 2026-12-14: reasons that told the story of #1308 (constexpr variables, `get_global`, the callstack local, the -O0 build) or #1302 became one general line each, or went where the rule explains itself; the cases stay listed below under the old wording. The hardware run commits the changed commands' sections of the app docs, and "Not verified" names app docs only when hw-test did not commit them.

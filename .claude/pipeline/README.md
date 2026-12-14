@@ -98,7 +98,7 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 |---|---|---|---|---|
 | Orchestrator | `.claude/skills/resolve-issue/SKILL.md` | your session | your session's | all of your session's tools |
 | Triager | `.claude/agents/triager.md` | subagent | `sonnet` | read, write `triage.md` |
-| Investigator | `.claude/agents/investigator.md` | subagent | `sonnet` | read, search, read-only git, Glean |
+| Investigator | `.claude/agents/investigator.md` | subagent | `sonnet` | read, search, read-only git, Tenstorrent's public GitHub pages, Glean |
 | Planner | `.claude/agents/planner.md` | subagent | `fable` | read, write `design.md` and `plan.md` |
 | Reviewer | `.claude/agents/reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read, write its review |
 | Outside reviewer | `.claude/agents/outside-reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read the issue, the diff and the code, write its review |
@@ -115,6 +115,8 @@ Each role file's changelog and the cases behind its rules are in `history/` in t
 **Facts.** Only the investigator searches the code, its history and Glean. Only the triager, the planner and the reviewer may ask it, and the orchestrator carries their questions. `run spawn` refuses any other requester. The planner and the reviewer have no search tools. The test writer and the implementer work in the code they change and report a missing fact as a gap in the plan.
 
 **Glean.** The investigator uses Glean through `search`, `code_search` and `read_document` only, from the MCP server named `glean_default` or from the claude.ai Glean connector (`claude_ai_Glean`), whichever your session has. For a server with another name, add its `mcp__<name>__*` tools to the `tools` line and to the hook's `matcher` in `investigator.md`. Without Glean the investigator still works and says so in its findings.
+
+**The web.** The investigator reads public pages of Tenstorrent's GitHub repositories with WebFetch. The guard allows only addresses under `https://github.com/tenstorrent/` and `https://raw.githubusercontent.com/tenstorrent/`, without a query string, and lets them through without a permission prompt. No role has other network access: `gh`, `curl`, `wget`, `ssh` and git's `fetch`, `pull`, `clone`, `ls-remote` and `submodule` are refused.
 
 ## Models
 

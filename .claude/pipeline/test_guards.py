@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import argparse
+import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -16,11 +19,6 @@ import pipeline  # noqa: E402
 
 REPO = pipeline.REPO
 CHECKOUT = pipeline.CHECKOUTS / "20261211-some-case"
-BLIND = {
-    "text": "adjordjevic|djordjevic",
-    "paths": ["/localdev/someone/tt-exalens", ".git", ".claude/pipeline/history", "~/.codex"],
-    "glean_apps": ["confluence", "jira", "gdrive", "o365sharepoint", "notion"],
-}
 
 
 def bash(command: str) -> dict[str, Any]:
@@ -119,56 +117,94 @@ class OrchestratorGuardTest(unittest.TestCase):
             self.assertIsNone(pipeline.guard_orchestrator({**edit, "agent_id": "a1"}))
 
 
-@mock.patch.object(pipeline, "BLIND", BLIND)
-class BlindGuardTest(unittest.TestCase):
-    """guard_blind: what the roles may not see while config.json sets 'blind'."""
+class WebGuardTest(unittest.TestCase):
+    """guard_web: the investigator reads only public pages of Tenstorrent's GitHub."""
+
+    allowed = [
+        "https://github.com/tenstorrent/tt-isa-documentation/blob/main/WormholeB0/TensixTile/README.md",
+        "https://raw.githubusercontent.com/tenstorrent/tt-metal/0123abc/tt_metal/api/README.md",
+        "https://github.com/Tenstorrent/tt-umd",
+        "https://github.com/tenstorrent/tt-exalens/pull/1#discussion_r1",
+        "https://github.com/tenstorrent",
+    ]
+    refused = [
+        "https://github.com/someone/tt-metal/blob/main/README.md",
+        "https://github.com/tenstorrentx/tt-metal",
+        "https://example.com/tenstorrent/x",
+        "https://gist.github.com/tenstorrent/1",
+        "http://github.com/tenstorrent/tt-metal",
+        "https://github.com:8443/tenstorrent/tt-metal",
+        "https://user@github.com/tenstorrent/tt-metal",
+        "https://github.com/tenstorrent/tt-metal/search?q=get_constant",
+        "https://raw.githubusercontent.com/tenstorrent/x/main/a.md?token=secret",
+        "",
+    ]
+
+    def test_allowed(self) -> None:
+        for url in self.allowed:
+            with self.subTest(url=url):
+                self.assertIsNone(pipeline.guard_web("investigator", url))
+
+    def test_refused(self) -> None:
+        for url in self.refused:
+            with self.subTest(url=url):
+                self.assertIsNotNone(pipeline.guard_web("investigator", url))
+
+    def test_only_the_investigator(self) -> None:
+        for role in ("planner", "reviewer", "test-writer", "implementer", "triager"):
+            with self.subTest(role=role):
+                self.assertIsNotNone(pipeline.guard_web(role, self.allowed[0]))
+
+    def run_guard(self, url: str) -> str:
+        event = {"tool_name": "WebFetch", "tool_input": {"url": url, "prompt": "x"}}
+        with (
+            mock.patch.object(pipeline, "budget_update", return_value={}),
+            mock.patch.object(pipeline, "budget_reason", return_value=None),
+            mock.patch("sys.stdin", io.StringIO(json.dumps(event))),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            pipeline.cmd_guard(argparse.Namespace(role="investigator"))
+        return out.getvalue()
+
+    def test_hook_allows_without_a_prompt(self) -> None:
+        decision = json.loads(self.run_guard(self.allowed[0]))["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "allow")
+
+    def test_hook_refuses(self) -> None:
+        with self.assertRaises(SystemExit) as stop:
+            self.run_guard(self.refused[0])
+        self.assertEqual(stop.exception.code, 2)
+
+
+class GitNetworkTest(unittest.TestCase):
+    """guard_bash: no role reaches another repository through git."""
 
     refused = [
-        ("Read", {"file_path": "/localdev/someone/tt-exalens/ttexalens/device.py"}),
-        ("Read", {"file_path": str(REPO / ".claude/pipeline/history/planner.md")}),
-        ("Grep", {"pattern": "x", "path": str(REPO / ".git")}),
-        ("Glob", {"pattern": "/localdev/someone/tt-exalens/**/*.py"}),
-        ("Bash", bash("git fetch origin")),
-        ("Bash", bash(f"git -C {CHECKOUT} ls-remote origin")),
-        ("Bash", bash(f"cd {REPO} && git log --oneline -5")),
-        ("Bash", bash(f"git -C {REPO} log -5")),
-        ("Bash", bash("cat ~/.codex/config.toml")),
-        ("Bash", bash("grep -rn x /localdev/someone/tt-exalens/ttexalens")),
-        ("mcp__claude_ai_Glean__search", {"query": "get_constant"}),
-        ("mcp__claude_ai_Glean__search", {"query": "get_constant", "app": "github"}),
-        ("mcp__claude_ai_Glean__code_search", {"query": "get_constant"}),
-        ("mcp__glean_default__read_document", {"urls": ["https://github.com/tenstorrent/tt-exalens/pull/1"]}),
-        ("mcp__claude_ai_Glean__search", {"query": "adjordjevic pull request", "app": "jira"}),
-        ("Read", {"file_path": "/tmp/notes-by-Djordjevic.md"}),
+        f"cd {CHECKOUT} && git fetch origin",
+        f"cd {CHECKOUT} && git -c protocol.version=2 pull",
+        f"cd {CHECKOUT} && git --no-pager ls-remote origin",
+        f"cd {CHECKOUT} && git -C {CHECKOUT} submodule update --init",
+        "git clone https://github.com/tenstorrent/tt-metal.git /tmp/m",
     ]
     allowed = [
-        ("Read", {"file_path": str(CHECKOUT / "ttexalens/device.py")}),
-        ("Grep", {"pattern": "x", "path": str(CHECKOUT)}),
-        ("Bash", bash(f"git -C {CHECKOUT} log --oneline -5 -- ttexalens/device.py")),
-        ("Bash", bash(f"cd {CHECKOUT} && git blame -L 1,20 ttexalens/device.py")),
-        ("mcp__claude_ai_Glean__search", {"query": "DWARF constexpr", "app": "confluence"}),
-        ("mcp__glean_default__read_document", {"urls": ["https://example.atlassian.net/wiki/x"]}),
-        ("Write", {"file_path": str(pipeline.CASES / "c" / "findings" / "01-x.md"), "content": "facts"}),
+        f"cd {CHECKOUT} && git log --grep fetch",
+        f"cd {CHECKOUT} && git diff --stat",
     ]
 
     def test_refused(self) -> None:
-        for tool, tool_input in self.refused:
-            with self.subTest(tool=tool, tool_input=tool_input):
-                self.assertIsNotNone(pipeline.guard_blind("investigator", tool, tool_input))
+        for role in ("test-writer", "implementer"):
+            for command in self.refused:
+                with self.subTest(role=role, command=command):
+                    self.assertIn("network", pipeline.guard_bash(role, command) or "")
 
     def test_allowed(self) -> None:
-        for tool, tool_input in self.allowed:
-            with self.subTest(tool=tool, tool_input=tool_input):
-                self.assertIsNone(pipeline.guard_blind("investigator", tool, tool_input))
+        for command in self.allowed:
+            with self.subTest(command=command):
+                self.assertNotIn("network", pipeline.guard_bash("implementer", command) or "")
 
-    def test_papa_sees_everything(self) -> None:
-        for tool, tool_input in self.refused:
-            with self.subTest(tool=tool, tool_input=tool_input):
-                self.assertIsNone(pipeline.guard_blind("papa", tool, tool_input))
-
-    def test_off_without_config(self) -> None:
-        with mock.patch.object(pipeline, "BLIND", {}):
-            self.assertIsNone(pipeline.guard_blind("investigator", "Bash", bash("git fetch origin")))
+    def test_investigator(self) -> None:
+        self.assertIsNotNone(pipeline.guard_bash("investigator", f"git -C {pipeline.TT_METAL} fetch origin"))
 
 
 if __name__ == "__main__":

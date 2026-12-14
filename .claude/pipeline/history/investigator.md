@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: by the developer: public pages of Tenstorrent's GitHub repositories through WebFetch, limited by the guard. Why: the ISA documentation and other public sources outside the checkout and the tt-metal copy were out of reach.
 - 2026-12-14: no check through api.github.com, which an investigator cannot reach: it says whether a source is public, or that it could not tell.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-07: what only a built file or a run can show goes under Unknown with its check, not under Remaining.

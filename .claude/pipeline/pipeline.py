@@ -5598,81 +5598,27 @@ def guard_read(role: str, path: Path) -> str | None:
     )
 
 
-BLIND: dict[str, Any] = CONFIG.get("blind") or {}
-GLEAN_TOOL = re.compile(r"mcp__(?:glean_default|claude_ai_Glean)__(\w+)")
-GIT_NETWORK = {"fetch", "pull", "clone", "ls-remote", "remote", "submodule"}
-BLIND_HIDDEN = "hidden from the roles for now ('blind' in config.json): work from your case and its checkout"
+GIT_NETWORK = {"fetch", "pull", "clone", "ls-remote", "submodule"}
+WEB_PREFIXES = ("https://github.com/tenstorrent/", "https://raw.githubusercontent.com/tenstorrent/")
 
 
-def blind_roots() -> list[Path]:
-    roots = [Path(os.path.expanduser(name)) for name in BLIND.get("paths", [])]
-    return [root if root.is_absolute() else REPO / root for root in roots]
+def git_subcommand(rest: list[str]) -> str:
+    """The subcommand of a git call: the first word after git's own options."""
+    while rest and rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+    return rest[0] if rest else ""
 
 
-def blind_path(path: Path) -> str | None:
-    root = next((root for root in blind_roots() if inside(path, root)), None)
-    return f"{root} is {BLIND_HIDDEN}" if root else None
-
-
-def blind_bash(command: str) -> str | None:
-    """Every path a command names, and every directory it runs git in, stays outside the hidden places and the
-    developer's repository; git reaches no other repository."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        tokens = command.split()
-    cwd, previous, in_git = REPO, "", False
-    for token in tokens:
-        if re.fullmatch(r"[;&|()]+", token):
-            in_git, previous = False, ""
-            continue
-        if token == "git":
-            in_git = True
-        elif in_git and token in GIT_NETWORK:
-            return f"no 'git {token}': other repositories are {BLIND_HIDDEN}"
-        for piece in token.split("="):
-            if not ("/" in piece or piece in (".", "..")):
-                continue
-            path = cwd / Path(piece).expanduser()
-            reason = blind_path(path)
-            if reason:
-                return reason
-            directory = previous in ("cd", "-C") or token.startswith(("--git-dir=", "--work-tree="))
-            if directory and inside(path, REPO) and not inside(path, HOME):
-                return f"{path} is the developer's repository, whose branches are {BLIND_HIDDEN}"
-            if previous == "cd":
-                cwd = path
-        previous = token
+def guard_web(role: str, url: str) -> str | None:
+    """The investigator reads public pages of Tenstorrent's GitHub repositories, and nothing else on the web. An
+    address takes no query string, so no text of the case leaves in it."""
+    if role != "investigator":
+        return "only the investigator reads the web"
+    parts = urllib.parse.urlsplit(url)
+    owner = parts.path.lstrip("/").split("/", 1)[0].lower()
+    if f"{parts.scheme}://{parts.netloc.lower()}/{owner}/" not in WEB_PREFIXES or parts.query:
+        return f"the web tool reads only addresses under {' and '.join(WEB_PREFIXES)}, without a query string"
     return None
-
-
-def guard_blind(role: str, tool: str, tool_input: dict[str, Any]) -> str | None:
-    """Work the roles must not see, such as someone else's pull requests for the same issues: while config.json names
-    it under 'blind', no role but papa reaches it by a path, a git repository, a name or Glean."""
-    if role == "papa" or not BLIND:
-        return None
-    text = json.dumps(tool_input)
-    if BLIND.get("text") and re.search(BLIND["text"], text, re.IGNORECASE):
-        return f"the input names work that is {BLIND_HIDDEN}"
-    glean = GLEAN_TOOL.fullmatch(tool)
-    if glean:
-        kind, apps = glean.group(1), BLIND.get("glean_apps", [])
-        if kind == "code_search":
-            return f"Glean code search reaches GitHub, which is {BLIND_HIDDEN}, or tt-metal"
-        if kind == "search" and tool_input.get("app") not in apps:
-            return f"set app to one of {', '.join(apps)}: the other Glean apps, GitHub and Slack among them, are {BLIND_HIDDEN}"
-        if kind == "read_document" and re.search(r"github\.com|slack\.com", text):
-            return f"GitHub and Slack documents are {BLIND_HIDDEN}"
-        return None
-    if tool == "Bash":
-        return blind_bash(str(tool_input.get("command") or ""))
-    target = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
-    pattern = str(tool_input.get("pattern") or "")
-    if not target and tool == "Glob" and pattern.startswith("/"):
-        target = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
-    return blind_path(Path(target)) if target else None
 
 
 def guard_bash(role: str, command: str, own: str = "") -> str | None:
@@ -5699,7 +5645,7 @@ def guard_bash(role: str, command: str, own: str = "") -> str | None:
         if any(token.startswith("--output") for token in tokens):
             return "no --output: the investigator writes nothing but its findings file"
         return None
-    programs, expect_program, subcommands = [], True, []
+    programs, expect_program, subcommands, git_words = [], True, [], []
     for index, token in enumerate(tokens):
         if re.fullmatch(r"[;&|()]+", token):
             expect_program = True
@@ -5707,10 +5653,14 @@ def guard_bash(role: str, command: str, own: str = "") -> str | None:
             programs.append(Path(token).name)
             if token.endswith(RUN):
                 subcommands.append(tokens[index + 1] if index + 1 < len(tokens) else "")
+            if Path(token).name == "git":
+                git_words.append(git_subcommand(tokens[index + 1 :]))
             expect_program = False
     for program in programs:
         if program in DENIED_PROGRAMS:
             return f"'{program}' is not allowed here: {DENIED_PROGRAMS[program]}"
+    if any(word in GIT_NETWORK for word in git_words):
+        return "agents have no network access: git works only on local repositories"
     if any(token.endswith("pipeline/pipeline.py") for token in tokens):
         return f"run the pipeline only through {RUN}"
     for subcommand in subcommands:
@@ -5754,7 +5704,6 @@ def cmd_guard(args: argparse.Namespace) -> None:
     else:
         record = budget_update(args.role, event)
         own, reason = str(record.get("case") or ""), budget_reason(args.role, tool, tool_input, record)
-        reason = reason or guard_blind(args.role, tool, tool_input)
     if reason or args.role == "orchestrator":
         pass
     elif tool == "Bash":
@@ -5771,6 +5720,11 @@ def cmd_guard(args: argparse.Namespace) -> None:
         reason = foreign_case(args.role, own, Path(target or REPO)) or guard_read(args.role, Path(target or REPO))
         reason = reason or guard_outside(args.role, Path(target or REPO))
         reason = reason or (read_reason(tool_input) if tool == "Read" else None)
+    elif tool == "WebFetch":
+        reason = guard_web(args.role, str(tool_input.get("url") or ""))
+        if not reason:
+            decision = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
+            print(json.dumps({"hookSpecificOutput": decision | {"permissionDecisionReason": "Tenstorrent's GitHub"}}))
     if reason:
         print(f"Blocked by the issue pipeline: {reason}", file=sys.stderr)
         sys.exit(2)
