@@ -152,17 +152,20 @@ NEXT = {
     "plan_approved": "advance testing (verdict full) or write report.md and advance report_ready (verdict plan-only)",
     "testing": "spawn test-writer; then advance implementing",
     "implementing": "spawn implementer; then gates and scope-check; then advance reviewing if the review round "
-    "is still open, otherwise hw-test, write report.md and pr-text.md, run pr, advance report_ready",
+    "is still open, otherwise the final outside review if the branch changed since the last one (spawn "
+    "outside-reviewer), hw-test, triage when hw-test asks for it, write report.md and pr-text.md, run pr, advance "
+    "report_ready",
     "reviewing": "spawn reviewer --mode diff and, at the same time, outside-reviewer; their comments are addressed once "
-    "(test writer, implementer), "
-    "then hw-test, report.md, pr-text.md, pr, advance report_ready. No second round unless the developer asks",
+    "(test writer, implementer), then the final outside review if the branch changed, hw-test, triage when hw-test "
+    "asks for it, report.md, pr-text.md, pr, advance report_ready. No second round unless the developer asks",
     "report_ready": "Gate B: show report.md and its hash; on approval approve result <hash>. "
     "Another review only when the developer asks: advance reviewing --again",
     "closed": "done; /fix-ci starts another iteration",
     "triage": "spawn triager and carry its questions once (count <case> triage); then take-issue for feature "
     "or bug-confirmed, advance rejected for bug-unconfirmed or bug-fixed",
-    "rejected": "stopped at triage: the bug is not confirmed, or already fixed (triage.md). A new triage only when the "
-    "developer brings new information: advance triage",
+    "rejected": "stopped at triage: the bug is not confirmed, or already fixed (triage.md). Ask the developer whether "
+    "the case goes on anyway: take-issue --override '<their words>'. A new triage only when the developer brings new "
+    "information: advance triage",
     "blocked": "waiting for the developer; advance back to the state it was blocked from",
     "abandoned": "nothing",
 }
@@ -176,9 +179,10 @@ AUTO_NEXT = {
     "plan_approved": "advance testing; if the checkout is not ready, run build first (in the background)",
     "testing": "start the test writer, then advance implementing",
     "implementing": "start the implementer, then gates and scope-check; then advance reviewing, or after the review "
-    "round run hw-test (in the background), write report.md and pr-text.md, run pr and advance report_ready",
+    "round the final outside review if the branch changed since the last one, hw-test (in the background), triage "
+    "when hw-test asks for it, write report.md and pr-text.md, run pr and advance report_ready",
     "reviewing": "start the reviewer --mode diff and the outside reviewer together, or route their findings once; then "
-    "hw-test (in the background), "
+    "the final outside review if the branch changed, hw-test (in the background), triage when hw-test asks for it, "
     "report.md, pr-text.md, pr, advance report_ready",
     "report_ready": "hash result, then approve result <hash> --by auto",
     "triage": "start the triager and carry its questions once; then take-issue (feature or bug-confirmed) or "
@@ -528,14 +532,26 @@ def running_auto_cases(session: str) -> list[Status]:
 
 
 def closing_step(status: Status) -> str:
-    """What is left once a case is closed: the draft pull request of a built case, then papa."""
+    """What is left once a case is closed: the draft pull request of a built case, its CI in auto mode, then papa."""
     if status["state"] != "closed" or schema(status) < 2:
         return ""
     case_id, pr = status["id"], status.get("pr") or {}
     failed = bool(pr.get("push_error")) and pr.get("push_error_head") == pr.get("head")
     if status.get("verdict") == "full" and pr.get("pushed") != pr.get("head") and not failed:
         return f"{RUN} open-pr {case_id}"
-    if (status.get("papa") or {}).get("iteration") != status["iteration"]:
+    papa = status.get("papa") or {}
+    if papa.get("iteration") != status["iteration"] and ci_due(status):
+        return f"{RUN} ci {case_id} in the background, and wait for it"
+    ci = status.get("ci") or {}
+    if auto(status) and ci.get("touched") and ci.get("iteration") == status["iteration"]:
+        return (
+            f"{RUN} advance {case_id} planning: CI failed in tests the branch changed, and the planner reads "
+            f"{ci.get('report')}. Then stage 1 of /resolve-issue, as /fix-ci describes"
+        )
+    if papa.get("iteration") != status["iteration"]:
+        if papa_cut_pending(papa):
+            message = Path(papa["proposals"]) / "cut-words.md"
+            return f"continue papa with the message in {message}, then {RUN} papa-apply {case_id}"
         return f"{RUN} papa {case_id}, start papa with the prompt it prints, then {RUN} papa-apply {case_id}"
     return ""
 
@@ -1302,16 +1318,26 @@ def cmd_take_issue(args: argparse.Namespace) -> None:
     status, case = load_status(args.case), case_dir(args.case)
     claim(status)
     if status.get("source"):
-        if status["state"] != "triage":
+        if args.override and status["state"] != "rejected":
+            die(f"--override takes on a case the triage rejected; this one is in {status['state']}")
+        if not args.override and status["state"] != "triage":
             die(f"an issue from GitHub is triaged first: {RUN} advance {args.case} triage, then spawn the triager")
         verdict, problems = triage_problems(args.case)
         if problems:
             die("triage.md is not ready:\n- " + "\n- ".join(problems))
-        if verdict not in TRIAGE_PROCEED:
-            die(f"the triage verdict is {verdict}: {RUN} advance {args.case} rejected")
+        if verdict not in TRIAGE_PROCEED and not args.override:
+            die(
+                f"the triage verdict is {verdict}: {RUN} advance {args.case} rejected, then ask the developer whether "
+                f"the case goes on anyway ({RUN} take-issue {args.case} --override '<their words>')"
+            )
         status["triage"] = {"verdict": verdict, "hash": file_hash(case / "triage.md"), "time": now()}
+        if args.override:
+            status["triage"]["override"] = args.override
+            log_event(args.case, event="triage-override", verdict=verdict, note=args.override)
         if not (case / "issue.md").is_file():
             shutil.copy2(case / "issue.source.md", case / "issue.md")
+    elif args.override:
+        die("--override is for an issue from GitHub that the triage rejected")
     elif status["state"] != "shaping":
         die(f"take-issue starts a case; this one is in {status['state']}. Next: {next_step(status)}")
     issue = case / "issue.md"
@@ -1405,6 +1431,8 @@ def cmd_status(args: argparse.Namespace) -> None:
     red = status.get("red") or {}
     if red.get("iteration") == status["iteration"]:
         print(f"  {red_line(red, red_guards(args.case))}  ({red.get('summary')})")
+    if status.get("ci"):
+        print(f"ci: {status['ci']['line']}" + (f" ({status['ci']['report']})" if status["ci"].get("report") else ""))
     if status["agents"]:
         print("agents: " + "  ".join(f"{role}={agent}" for role, agent in status["agents"].items()))
     waiting = unreported(args.case) if state not in ("closed", "abandoned", "rejected") else []
@@ -1617,6 +1645,63 @@ def open_design_findings(case_id: str) -> list[str]:
     return [str(path) for path in design]
 
 
+REPORTS = {"tests.md": "test writer", "impl-report.md": "implementer"}
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+def diagnosis_challenges(status: Status, reports: Iterable[str] = REPORTS) -> dict[str, str]:
+    """The Diagnosis sections of the role reports that hold evidence against the design and have not gone to the
+    planner yet: report -> text. A section that starts with 'None' holds none."""
+    case, sent = case_dir(status["id"]), status.get("diagnosis") or {}
+    found: dict[str, str] = {}
+    for report in reports:
+        text = sections((case / report).read_text()).get("Diagnosis", "") if (case / report).is_file() else ""
+        if text and not re.match(r"\W*none\b", text, re.I) and sent.get(report) != text_hash(text):
+            found[report] = text
+    return found
+
+
+def mark_challenges(status: Status, found: dict[str, str], sent: bool) -> None:
+    status.setdefault("diagnosis", {}).update({report: text_hash(text) for report, text in found.items()})
+    log_event(status["id"], event="diagnosis", reports=list(found), sent=sent)
+
+
+def route_challenges(status: Status, reports: Iterable[str], target: str) -> None:
+    """Evidence against the design's diagnosis that the test writer or the implementer found goes to the planner
+    before the work goes on. Once the design has had its revisions, it is noted instead."""
+    found = diagnosis_challenges(status, reports)
+    if not found:
+        return
+    case_id = status["id"]
+    named = " and ".join(f"the {REPORTS[report]} ({report})" for report in found)
+    if status["rounds"]["plan_revisions"] >= CONFIG["caps"]["plan_revisions"]:
+        mark_challenges(status, found, sent=False)
+        note = f"{named} found evidence against the design's diagnosis after the design had its revisions"
+        if auto(status):
+            accepted = status.setdefault("accepted", [])
+            if note not in accepted:
+                accepted.append(note)
+            print(f"auto mode: accepted, and listed in the report:\n- {note}")
+        else:
+            print(f"note: {note}. Tell the developer.")
+        return
+    rest = (
+        "this advance again"
+        if target == "implementing"
+        else f"{RUN} advance {case_id} implementing, the implementer, then gates, scope-check and the steps up to "
+        "this advance again"
+    )
+    die(
+        f"{named} found evidence against the design's diagnosis, under Diagnosis. The planner answers it before the "
+        f"work goes on: {RUN} advance {case_id} planning, continue the planner ({RUN} spawn {case_id} planner --resume "
+        f"<its id>), {RUN} advance {case_id} plan_review and Gate A, {RUN} advance {case_id} testing, the test writer, "
+        f"then {rest}"
+    )
+
+
 def final_review_missing(case_id: str) -> str:
     """The commit at the head of a reviewed branch when no finished outside review has seen it: the last outside
     review ran on an older commit, so the changes made since reach the developer unreviewed. '' when it has."""
@@ -1671,14 +1756,6 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
         if (verdict in TRIAGE_PROCEED) != (target == "shaping"):
             go = "shaping" if verdict in TRIAGE_PROCEED else "rejected"
             die(f"the triage verdict is {verdict}: {RUN} advance {case_id} {go}")
-        if target == "rejected" and not status["rounds"]["triage"] and role_runs(case_id, "triager") < 2:
-            die(
-                f"the triager returned {verdict} without asking the investigator anything, and a case is rejected "
-                f"only after its round of questions. Continue the triager once ({RUN} spawn {case_id} triager --resume "
-                "<its agent id>) with the message spawn prints, followed by: 'You asked the investigator nothing. Ask "
-                "the questions that decide the verdict now (RESULT: needs-facts), then decide from the findings.' A "
-                "second verdict without questions is accepted."
-            )
         status["triage"] = {"verdict": verdict, "hash": file_hash(case / "triage.md"), "time": now()}
     if target == "planning":
         if current == "issue_ready":
@@ -1699,6 +1776,9 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 shutil.copy2(args.ci_log, numbered(case / "ci", Path(args.ci_log).name))
         else:
             bump(status, "plan_revisions")
+            found = diagnosis_challenges(status)
+            if found:
+                mark_challenges(status, found, sent=True)
         status["schema"] = 2
     elif target == "plan_review":
         problems = planning_problems(case_id)
@@ -1733,6 +1813,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
         status["marks"]["testing"] = git(checkout, "rev-parse", "HEAD")
     elif target == "implementing":
         if current == "testing":
+            route_challenges(status, ["tests.md"], target)
             problems = (
                 [] if (case / "tests.md").is_file() else ["tests.md is missing: the test writer has not reported"]
             )
@@ -1757,6 +1838,8 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 f"addressed once and the case goes to the report: {RUN} advance {case_id} report_ready. Another round "
                 f"runs only when the developer asks for one: {RUN} advance {case_id} reviewing --again"
             )
+        if current == "implementing":
+            route_challenges(status, REPORTS, target)
         require_clean(checkout)
         problems = (
             []
@@ -1782,6 +1865,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     "the verdict is 'full'; build it (advance testing), or let the developer set the verdict to plan-only"
                 )
         else:
+            route_challenges(status, REPORTS, target)
             final = final_review_missing(case_id) if status["rounds"]["review"] else ""
             if final and status["rounds"]["final_review"] < CONFIG["caps"]["final_review"]:
                 die(
@@ -1911,13 +1995,6 @@ def last_role_event(case_id: str, role: str) -> dict[str, Any] | None:
         if entry.get("role") == role and entry.get("event") in ("spawn", "continue", "return"):
             last = entry
     return last
-
-
-def role_runs(case_id: str, role: str) -> int:
-    """How often the role was started or continued in this case."""
-    lines = (CASES / case_id / "run.jsonl").read_text().splitlines()
-    events = [json.loads(line) for line in lines]
-    return sum(1 for entry in events if entry.get("role") == role and entry.get("event") in ("spawn", "continue"))
 
 
 def cmd_count(args: argparse.Namespace) -> None:
@@ -3849,6 +3926,17 @@ def cmd_pr(args: argparse.Namespace) -> None:
     save_status(status)
 
 
+def github_context(url: str) -> ssl.SSLContext | None:
+    if not url.startswith("https:"):
+        return None
+    context = ssl.create_default_context()
+    for bundle in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt"):
+        if Path(bundle).is_file():
+            context.load_verify_locations(bundle)
+            break
+    return context
+
+
 def github_call(url: str, token: str = "", method: str = "GET", payload: dict[str, Any] | None = None) -> Any:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "issue-pipeline"}
     if token:
@@ -3856,16 +3944,18 @@ def github_call(url: str, token: str = "", method: str = "GET", payload: dict[st
     data = json.dumps(payload).encode() if payload is not None else None
     if data is not None:
         headers["Content-Type"] = "application/json"
-    context = None
-    if url.startswith("https:"):
-        context = ssl.create_default_context()
-        for bundle in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt"):
-            if Path(bundle).is_file():
-                context.load_verify_locations(bundle)
-                break
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(request, timeout=30, context=context) as response:
+    with urllib.request.urlopen(request, timeout=30, context=github_context(url)) as response:
         return json.load(response)
+
+
+def github_text(url: str, token: str) -> str:
+    """A text resource of the GitHub API, such as a job's log. The token does not follow the redirect to the host
+    that stores the log."""
+    request = urllib.request.Request(url, headers={"User-Agent": "issue-pipeline"})
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=60, context=github_context(url)) as response:
+        return str(response.read().decode("utf-8", "replace"))
 
 
 def pr_repository(remote: str) -> str:
@@ -3966,6 +4056,174 @@ def cmd_open_pr(args: argparse.Namespace) -> None:
     print(f"next: {next_step(status)}")
 
 
+# ---------------------------------------------------------------- CI of the draft pull request
+
+CI_DEFAULTS: dict[str, Any] = {"enabled": True, "poll_seconds": 120, "start_minutes": 30, "timeout_minutes": 360}
+CI_STAMP = r"\d{4}-\d\d-\d\dT[\d:.]+Z "
+CI_FAILED = re.compile(rf"^(?:{CI_STAMP})?(FAIL|ERROR)(?: \[[\d.]+s\])?: (\w+) \(([\w.]+)\)", re.M)
+CI_PASSED = ("success", "skipped", "neutral")
+
+
+def ci_settings() -> dict[str, Any]:
+    return {**CI_DEFAULTS, **(CONFIG.get("ci") or {})}
+
+
+def ci_due(status: Status) -> bool:
+    """An auto-mode case whose draft pull request is open and whose CI has not been watched: once for each case."""
+    return (
+        auto(status)
+        and bool(ci_settings()["enabled"])
+        and bool((status.get("pr") or {}).get("url"))
+        and not status.get("ci")
+    )
+
+
+def ci_runs(api: str, repo: str, sha: str, token: str) -> list[dict[str, Any]]:
+    found = github_call(f"{api}/repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100", token)
+    if "workflow_runs" not in found:
+        raise ValueError(found.get("message") or "no workflow_runs in the answer")
+    return [run for run in found["workflow_runs"] or [] if run.get("head_sha", sha) == sha]
+
+
+def wait_for_ci(api: str, repo: str, sha: str, token: str) -> tuple[list[dict[str, Any]], str]:
+    """The pull request's workflow runs once all of them have completed, or why there are none. The runs must be the
+    same in two polls in a row, because a workflow can start after another one has ended."""
+    settings, started, seen = ci_settings(), time.time(), None
+    while True:
+        try:
+            runs, problem = ci_runs(api, repo, sha, token), ""
+        except (OSError, ValueError, KeyError, AttributeError) as error:
+            runs, problem = [], f"the GitHub API did not answer as expected ({error})"
+        ids = sorted(str(run.get("id")) for run in runs)
+        if runs and ids == seen and all(run.get("status") == "completed" for run in runs):
+            return runs, ""
+        seen, minutes = ids, (time.time() - started) / 60
+        if not runs and minutes >= float(settings["start_minutes"]):
+            return [], problem or f"no CI run started within {settings['start_minutes']} minutes"
+        if minutes >= float(settings["timeout_minutes"]):
+            return [], problem or f"CI did not finish within {settings['timeout_minutes']} minutes"
+        time.sleep(float(settings["poll_seconds"]))
+
+
+def ci_failures(api: str, repo: str, runs: list[dict[str, Any]], token: str) -> tuple[list[str], dict[str, str]]:
+    """The jobs of the runs that did not pass, and the log of each one that failed or timed out, by job name."""
+    failed: list[str] = []
+    logs: dict[str, str] = {}
+    for run in runs:
+        if run.get("conclusion") in CI_PASSED:
+            continue
+        jobs = github_call(f"{api}/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100", token)
+        for job in jobs.get("jobs") or []:
+            if job.get("conclusion") in CI_PASSED:
+                continue
+            name = f"{run.get('name')} / {job.get('name')}"
+            failed.append(f"{name}: {job.get('conclusion')}")
+            if job.get("conclusion") in ("failure", "timed_out"):
+                try:
+                    logs[name] = github_text(f"{api}/repos/{repo}/actions/jobs/{job['id']}/logs", token)
+                except OSError as error:
+                    failed[-1] += f" (its log could not be read: {error})"
+    return failed, logs
+
+
+def ci_tests(log: str) -> list[str]:
+    """The tests that failed in a CI job's log, as unittest names: module.Class.method."""
+    found: list[str] = []
+    for _, name, where in CI_FAILED.findall(log):
+        test = where if where.endswith(f".{name}") else f"{where}.{name}"
+        if test not in found:
+            found.append(test)
+    return found
+
+
+def ci_excerpt(log: str, test: str) -> str:
+    """The report of one failed test in a CI job's log: its header line and the traceback under it."""
+    lines = [re.sub(f"^{CI_STAMP}", "", line) for line in log.splitlines()]
+    starts = [index for index, line in enumerate(lines) if CI_FAILED.match(line) and test in ci_tests(line)]
+    if not starts:
+        return ""
+    block = lines[starts[0] : starts[0] + 80]
+    end = next(
+        (index for index, line in enumerate(block) if index > 2 and re.match(r"=====|Ran \d+ tests? in", line)),
+        len(block),
+    )
+    return "\n".join(block[:end]).strip()
+
+
+def ci_report(
+    status: Status, sha: str, runs: list[dict[str, Any]], failed: list[str], logs: dict[str, str]
+) -> dict[str, Any]:
+    """Write the CI report into ci/ and say what it found. Only a failing test in a test module that the branch
+    changed is acted on: other failures can be flaky or come from the boards, so they are only listed."""
+    case_id = status["id"]
+    changed = git(checkout_dir(case_id), "diff", "--name-only", status["base_sha"], sha, check=False).splitlines()
+    modules = test_modules(changed)
+    jobs = {test: name for name, log in logs.items() for test in ci_tests(log)}
+    touched = [test for test in jobs if any(test.startswith(f"{module}.") for module in modules)]
+    other = [test for test in jobs if test not in touched]
+    report = numbered(case_dir(case_id) / "ci", f"run-{sha[:9]}.md")
+    text = [f"# CI of the draft pull request at {sha[:9]}", "", f"Pull request: {status['pr']['url']}", "", "Runs:"]
+    text += [f"- {run.get('name')}: {run.get('conclusion')} ({run.get('html_url')})" for run in runs]
+    text += ["", "Jobs that did not pass:"] + [f"- {job}" for job in failed or ["none"]]
+    text += ["", "## Failing tests the branch changed", ""] + [f"- {test} ({jobs[test]})" for test in touched or []]
+    text += ["None."] if not touched else []
+    text += ["", "## Other failing tests", "", "Not acted on: tests in modules the branch did not change.", ""]
+    text += [f"- {test} ({jobs[test]})" for test in other] or ["None."]
+    for test in touched:
+        text += ["", f"### {test}", "", "```", ci_excerpt(logs[jobs[test]], test) or "(no report found)", "```"]
+    report.write_text("\n".join(text) + "\n")
+    if touched:
+        line = f"{len(touched)} failing tests the branch changed at {sha[:9]}: {', '.join(touched)}"
+        if other:
+            line += f"; {len(other)} other failing tests, not acted on"
+    elif failed:
+        line = f"failed at {sha[:9]}, but in no test the branch changed: {len(other)} other failing tests and "
+        line += f"{len(failed)} jobs that did not pass, not acted on"
+    else:
+        line = f"passed at {sha[:9]}"
+    result = "failed" if touched else "other" if failed else "passed"
+    return {"result": result, "touched": touched, "other": other, "jobs": failed, "report": str(report), "line": line}
+
+
+def cmd_ci(args: argparse.Namespace) -> None:
+    """Wait for the first CI run of the case's draft pull request and read which tests failed. A failure in a test
+    module that the branch changed starts another iteration with the CI report, as /fix-ci does."""
+    status = load_status(args.case)
+    if claim(status):
+        save_status(status)
+    pr = status.get("pr") or {}
+    if status["state"] != "closed" or not pr.get("url"):
+        die(f"CI is watched once the case is closed and its pull request is open: {RUN} open-pr {args.case}")
+    if status.get("ci"):
+        die(f"CI was watched once for this case ({status['ci']['line']}). Another round comes from the developer.")
+    settings, sha = {**PR_DEFAULTS, **(CONFIG.get("pr") or {})}, str(pr.get("pushed") or "")
+    api, repo = str(settings["api"]).rstrip("/"), str(settings["repo"]) or pr_repository(str(settings["remote"]))
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    log_event(args.case, event="ci-start", sha=sha)
+    found: dict[str, Any] = {"result": "not-watched", "touched": [], "line": ""}
+    if not token or not repo:
+        found["line"] = f"not watched: {'no GH_TOKEN or GITHUB_TOKEN' if not token else 'no GitHub repository'}"
+    else:
+        runs, why = wait_for_ci(api, repo, sha, token)
+        try:
+            found = ci_report(status, sha, runs, *ci_failures(api, repo, runs, token)) if runs else found
+        except (OSError, ValueError, KeyError, AttributeError) as error:
+            why = f"the GitHub API did not answer as expected ({error})"
+        found["line"] = found["line"] or f"not watched: {why}"
+    status = load_status(args.case)
+    status["ci"] = {
+        **found,
+        "line": f"**CI:** {found['line']}",
+        "sha": sha,
+        "iteration": status["iteration"],
+        "time": now(),
+    }
+    save_status(status)
+    log_event(args.case, event="ci", sha=sha, result=found["result"], touched=found["touched"])
+    print(f"{status['ci']['line']}" + (f"\nreport: {found['report']}" if found.get("report") else ""))
+    print(f"next: {next_step(status)}")
+
+
 def words(path: Path) -> int:
     return len(path.read_text().split()) if path.is_file() else 0
 
@@ -3976,6 +4234,28 @@ def word_limits() -> dict[str, int]:
     return {str(target): int(limit) for target, limit in (CONFIG.get("word_limits") or {}).items()}
 
 
+PAPA_STATE = "apply-state.json"
+
+
+def papa_state(directory: Path) -> dict[str, Any]:
+    """What papa-apply did with a proposals directory. Every case of the papa run that wrote it shares this, so that
+    papa-apply can go on from any of them, also in a new session."""
+    try:
+        return dict(json.loads((directory / PAPA_STATE).read_text()))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def save_papa_state(directory: Path, progress: dict[str, Any]) -> None:
+    (directory / PAPA_STATE).write_text(json.dumps(progress, indent=2) + "\n")
+
+
+def papa_cut_pending(papa: dict[str, Any]) -> bool:
+    """papa-apply sent patches back to papa, from any case of the papa run, and has not finished since."""
+    progress = papa_state(Path(papa["proposals"])) if papa.get("proposals") else {}
+    return bool(progress.get("cut_asked")) and not progress.get("done")
+
+
 def cmd_papa_apply(args: argparse.Namespace) -> None:
     """Apply papa's patches to the pipeline's role files, without a gate; other targets wait for the developer."""
     status = load_status(args.case)
@@ -3984,8 +4264,16 @@ def cmd_papa_apply(args: argparse.Namespace) -> None:
     directory = Path(papa.get("proposals") or "/nonexistent")
     if not directory.is_dir():
         die(f"papa has not run for this case: {RUN} papa {args.case}")
-    applied, left = [], []
+    # A second run after papa rewrote the patches it was sent back, from any case of the papa run, skips the patches
+    # the first run applied and sends none back again.
+    progress = papa_state(directory)
+    hashes: dict[str, str] = dict(progress.get("applied_hashes") or {})
+    applied = [entry for entry in progress.get("applied") or [] if entry.split(":", 1)[0] in hashes]
+    left: list[str] = []
+    too_big: list[str] = []
     for patch in sorted(directory.glob("*.patch")):
+        if hashes.get(patch.name) == file_hash(patch):
+            continue
         targets = re.findall(r"^\+\+\+ (?:b/)?(\S+)", patch.read_text(), re.MULTILINE)
         if not targets or not all(target.startswith(PAPA_TARGETS) for target in targets):
             left.append(f"{patch.name}: {', '.join(targets) or 'no target'} is not a role file; the developer decides")
@@ -3998,19 +4286,51 @@ def cmd_papa_apply(args: argparse.Namespace) -> None:
         run_cmd(["git", "apply", str(patch)], REPO)
         limits = word_limits()
         over = [
-            f"{target} would have {words(REPO / target)} words, over its limit of {limits[target]}"
+            f"{target} would have {words(REPO / target)} words, {words(REPO / target) - limits[target]} over its "
+            f"limit of {limits[target]}"
             for target in targets
             if target in limits and words(REPO / target) > limits[target]
         ]
         if over:
             run_cmd(["git", "apply", "-R", str(patch)], REPO)
-            left.append(f"{patch.name}: not applied: {'; '.join(over)}")
+            (left if progress.get("cut_asked") else too_big).append(f"{patch.name}: not applied: {'; '.join(over)}")
             continue
         applied.append(f"{patch.name}: {', '.join(targets)}")
+        hashes[patch.name] = file_hash(patch)
+    progress.update(applied=applied, applied_hashes=hashes)
     lines = ["# Applied by papa-apply", "", f"Case: {args.case}", "", "## Applied"]
     lines += [f"- {entry}" for entry in applied] or ["None."]
+    if too_big:
+        lines += ["", "## Sent back to papa, to make room"] + [f"- {entry}" for entry in too_big]
     lines += ["", "## Left for the developer"] + ([f"- {entry}" for entry in left] or ["None."])
     (directory / "applied.md").write_text("\n".join(lines) + "\n")
+    if too_big:
+        # Once per papa run: papa rewrites each patch with the cut it needs, then papa-apply runs again.
+        message = directory / "cut-words.md"
+        message.write_text(
+            f"Write your proposals to: {directory}\n\nThese patches were not applied, because each takes a role file "
+            "over its word limit:\n"
+            + "".join(f"- {entry}\n" for entry in too_big)
+            + "\nThe other patches that apply are applied. Rewrite each patch above once, under the same name and "
+            "against the file as it is now: in the same patch, remove or merge at least as many words of that file as "
+            "it is over, as your guardrail 2 says, with the evidence for each removal, and update the patch's entry "
+            "in rationale.md. If nothing in the file can go, leave the patch unchanged and say why in rationale.md: "
+            "the developer decides. Then end with your result block.\n"
+        )
+        progress["cut_asked"] = True
+        save_papa_state(directory, progress)
+        save_status(status)
+        log_event(args.case, event="papa-cut", patches=len(too_big))
+        print(
+            f"sent back to papa: {len(too_big)} patch(es) over a word limit. Continue papa once with the message in "
+            f"{message} (if it cannot be continued, start papa with that message as its prompt), then run "
+            f"{RUN} papa-apply {args.case} again. Applied so far: {len(applied)}."
+        )
+        for entry in too_big:
+            print(f"- {entry}")
+        return
+    progress["done"] = True
+    save_papa_state(directory, progress)
     papa.update(done=True, iteration=status["iteration"], applied=applied, left=left, applied_time=now())
     status["papa"] = papa
     save_status(status)
@@ -4426,7 +4746,9 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
         return True
     elif tokens is not None and tokens < CONTEXT["continue_under"] and earlier.get("state") == "ok":
         since = last_event_time(case, role)
-        fresh = existing(case, "findings/[0-9]*.md", "review/*.md", "feedback/*.md")
+        fresh = existing(
+            case, "findings/[0-9]*.md", "review/*.md", "feedback/*.md", *(REPORTS if role == "planner" else ())
+        )
         fresh = [name for name in fresh if Path(name).stat().st_mtime > since and Path(name).stat().st_size > 0]
         log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume)
         print(
@@ -4963,7 +5285,7 @@ def record_accounting(status: Status) -> str:
     return accounting_line(accounting)
 
 
-LONG_STARTS = {"build-start": "build", "hardware-start": "hardware", "triage-start": "triage"}
+LONG_STARTS = {"build-start": "build", "hardware-start": "hardware", "triage-start": "triage", "ci-start": "ci"}
 LONGEST = 3 * 3600
 PAUSE_GAP = 10 * 60
 
@@ -4992,7 +5314,7 @@ def event_pauses(
             agents.clear()
         elif kind in LONG_STARTS:
             running[LONG_STARTS[kind]] = moment
-        elif kind in ("build", "hardware", "hardware-request", "triage"):
+        elif kind in ("build", "hardware", "hardware-request", "triage", "ci"):
             running.pop("hardware" if kind == "hardware-request" else kind, None)
         previous = moment
     return found
@@ -5016,6 +5338,8 @@ def describe_event(event: dict[str, Any]) -> str:
         return f"{kind}: " + ", ".join(f"{target} {state}" for target, state in targets.items())
     if kind == "without-fix":
         return f"without the fix: {len(event.get('methods') or {})} test methods"
+    if kind == "ci":
+        return f"ci {event.get('result')}: {len(event.get('touched') or [])} failing tests the branch changed"
     note = event.get("note") or event.get("key") or ""
     return f"{kind} {role} {note}".replace("  ", " ").strip()
 
@@ -5515,7 +5839,7 @@ def guard_orchestrator(event: dict[str, Any]) -> str | None:
     return None
 
 
-LONG_COMMANDS = ("build", "gates", "hardware", "without-fix", "triage")
+LONG_COMMANDS = ("build", "gates", "hardware", "without-fix", "triage", "ci")
 
 
 def cmd_guard_stop(args: argparse.Namespace) -> None:
@@ -5748,7 +6072,8 @@ def main() -> None:
     sub.add_argument("--mode", choices=MODES, help=f"guided or auto for this case (default {CONFIG['mode']})")
     sub.add_argument("--keep-gate", action="append", choices=tuple(GATES), help=KEEP_GATE_HELP)
     command("fetch-issue", cmd_fetch_issue, "case", "url", help="save a public GitHub issue as issue.source.md")
-    command("take-issue", cmd_take_issue, "case", help="take the issue as it is and go on to planning")
+    sub = command("take-issue", cmd_take_issue, "case", help="take the issue as it is and go on to planning")
+    sub.add_argument("--override", help="the developer's words: take on a case the triage rejected")
     sub = command("status", cmd_status, help="list cases, or show one case and what comes next")
     sub.add_argument("case", nargs="?")
     sub = command("mode", cmd_mode, "case", help="show the mode of a case, or switch it when the developer asks")
@@ -5806,6 +6131,7 @@ def main() -> None:
     command("diff", cmd_diff, "case", help="write the branch diff to a file for the reviewer")
     command("pr", cmd_pr, "case", help="assemble pr-description.md and decisions.md from the case files")
     command("open-pr", cmd_open_pr, "case", help="push the case branch and open a draft pull request")
+    command("ci", cmd_ci, "case", help="orchestrator only: wait for the pull request's first CI run and read it")
     command("papa-apply", cmd_papa_apply, "case", help="apply papa's patches to the pipeline's role files")
     sub = command("finish", cmd_finish, "case", help="auto mode: close the case with the code that exists")
     sub.add_argument("--reason")

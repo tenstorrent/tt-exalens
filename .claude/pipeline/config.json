@@ -14,6 +14,7 @@
   "mirror_branch": true,
   "auto_stop_limit": 6,
   "outside_review": true,
+  "ci": {"enabled": true, "poll_seconds": 120, "start_minutes": 30, "timeout_minutes": 360},
   "pr_footer": "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
   "caps": {
     "triage": 1,

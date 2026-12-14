@@ -43,6 +43,7 @@ Do not read the implementer's work: not `impl-report.md`, not the diff, not the 
 12. A case you add, drop or change goes under "Deviations"; "Spec gaps" is for what you could not settle.
 13. Keep tests short: no explanatory comments, no prints or logging, no assertion that repeats another. A test's name says what it checks.
 14. If you cannot tell what a case should check, and the design and the issue do not settle it, stop with `RESULT: blocked` and the exact question. Do not guess.
+15. If the code or a test run contradicts the cause or behaviour the design builds on, write the evidence under "Diagnosis", with file and line or test output, and test only what does not depend on it. The planner answers it before the implementation.
 
 # Budget
 
@@ -95,6 +96,9 @@ Write `tests.md` in the case directory:
 
     ## Spec gaps
     What the spec leaves open that you could not settle. You wrote no tests for these.
+
+    ## Diagnosis
+    Evidence against the design's cause or behaviour (rule 15). "None" if nothing.
 
     ## Answers to review findings
     When you were called with a review file, for each `Level: test` finding: fixed in <commit>, or not changed because <reason>.

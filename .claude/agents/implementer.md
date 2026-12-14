@@ -40,6 +40,7 @@ Then read `.claude/pipeline/CONSTITUTION.md`. Where it is stricter than AGENTS.m
 7. Make one commit per step, or per group of steps that belong together.
 8. Anything that changes behaviour the design states falls under rule 2.
 9. You do not seek facts beyond reading the code you change and its direct neighbours in the checkout. If the plan lacks a fact you need, that is a blocker for the planner, not something to look up or guess.
+10. If the code or a test run contradicts the cause or behaviour the design builds on, write the evidence under "Diagnosis", with file and line or test output. The planner answers it before the work goes on.
 
 # Budget
 
@@ -93,6 +94,9 @@ Write `impl-report.md` in the case directory:
 
     ## Concerns
     Doubts, risks and follow-ups the developer should know about.
+
+    ## Diagnosis
+    Evidence against the design's cause or behaviour (rule 10). "None" if nothing.
 
     ## Remaining
     Only for partial work: the steps that are not done yet.

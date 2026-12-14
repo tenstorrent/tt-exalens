@@ -40,11 +40,15 @@ The branch holds only code. (`branch_docs` in `config.json` can put the issue, t
 
 Agents work in a separate clone, never in your working tree. After every commit the script updates the branch in your repository with `git fetch`, which moves only that branch. If you have the branch checked out, or changed your copy, it leaves your copy alone and `status` prints the command to take the commits yourself. At the end, `run open-pr <case>` pushes the branch, never with force, and opens a draft pull request with `pr-description.md` when `GH_TOKEN` or `GITHUB_TOKEN` is set. Without a token it prints a link to the filled-in form, where you pick "Create draft pull request". The `pr` settings in `config.json` name the remote, the base branch and whether the pull request is a draft.
 
+In auto mode, `run ci <case>` then waits for the pull request's first CI run and reads its job logs, which needs the token. A failing test in a module the branch changed starts another iteration with the CI report in `ci/`, as `/fix-ci` does. Other failures, such as a test the branch did not change, a flaky board or a failed build, are only listed in that report and in the `**CI:**` line for you. CI is watched once per case; `ci` in `config.json` sets how often it asks GitHub and how long it waits, or turns it off.
+
 The pull request always has the same structure: `Closes #<issue>`; Decisions, each with the question the run would have asked you and the decision it took with its reason; Changes; Sources, only when there are any, such as the links behind a hardware fact; Verification.
 
 ## Review
 
 There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer, the implementer or the planner. The round has two reviews: the reviewer checks the diff against the design and the plan, and the outside reviewer sees only the issue and the diff, as a maintainer does, so a premise the plan got wrong does not pass both (`outside_review` in `config.json` turns it off). When the roles changed the branch after the review, the outside reviewer reviews the finished diff once more before the report (`caps.final_review`), so no change reaches you unreviewed. The report lists each finding as fixed, not changed and why, or still open. In auto mode nothing stays open: a design finding goes back to the planner, which changes the design or records a decision, then the test writer and the implementer follow; an optional test or code finding goes to its role. The script refuses the report until the planner has answered. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
+
+**When the diagnosis is wrong.** The test writer or the implementer may find that the code or a test run contradicts the cause or behaviour the design builds on. They write the evidence under "Diagnosis" in `tests.md` or `impl-report.md`. The script then refuses `advance implementing`, `advance reviewing` and `advance report_ready` until the case has been back to the planner, which changes the design or records why it holds; Gate A follows, and the test writer and the implementer go on from the new design. That is cheaper than a design finding on a finished patch. Each finding goes to the planner once. After the design's last revision (`caps.plan_revisions`), auto mode lists it as an accepted failure and guided mode names it for you.
 
 ## Hardware runs
 
@@ -80,7 +84,7 @@ When an issue is resolved (Gate B is approved, or `finish` closes it), the scrip
 
 The pipeline runs in guided mode by default: Gates A and B wait for you, and a stop asks you what to do. A stop comes only for a crucial question, after everything that does not depend on the answer is done: it names the options, what each costs and a recommendation, and the work continues with your answer.
 
-Auto mode runs until the case is closed, its draft pull request is open and papa has run. Nobody is asked and nothing waits:
+Auto mode runs until the case is closed, its draft pull request is open and its first CI run read, and papa has run. Nobody is asked and nothing waits:
 
 - **The verdict is always `full`.** Auto mode builds every issue, also one that only hardware can verify. The report says what was not verified.
 - **Gates.** The script takes a gate when its checks pass, and records the approval as made by `auto`.
@@ -108,9 +112,9 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 
 Rules shared by all roles are in `CONSTITUTION.md` in this directory. To change how a role behaves, edit its file rather than its output. At the end of every case papa writes such edits from what you corrected and from the questions the roles had to answer themselves, and `papa-apply` applies those for the role files under `.claude/agents/` and `.claude/skills/` without asking you. A patch for `AGENTS.md` or anything else waits for you in `.issue-pipeline/proposals/`.
 
-Each role file's changelog and the cases behind its rules are in `history/` in this directory, one file per role and one for the `resolve-issue` skill. Papa reads and extends them; the roles never read them, so they cost no tokens in a run. Each role file has a word limit (`word_limits` in `config.json`). `papa-apply` does not apply a patch that takes a file over it, so a new rule in a full file has to replace or merge an old one.
+Each role file's changelog and the cases behind its rules are in `history/` in this directory, one file per role and one for the `resolve-issue` skill. Papa reads and extends them; the roles never read them, so they cost no tokens in a run. Each role file has a word limit (`word_limits` in `config.json`). `papa-apply` does not apply a patch that takes a file over it, so a new rule in a full file has to replace or merge an old one: it sends such a patch back to papa once, with the number of words to cut, and leaves it for you if it is still over.
 
-**Triage.** An issue given by link is triaged before the pipeline takes it on. The triager decides from the issue and the investigator's findings: `feature` (also tasks, docs and investigations) and `bug-confirmed` go on, and `take-issue` copies the issue as it was filed into `issue.md`. `bug-unconfirmed` and `bug-fixed` stop the case in state `rejected`, in auto mode too, and `triage.md` says how to confirm the bug. A bug counts as confirmed only when cited code at the base commit produces it: agents never run anything on hardware, so a bug only hardware can show stops as unconfirmed. `take-issue` refuses an issue from GitHub without a triage. `advance <case> triage` triages again.
+**Triage.** An issue given by link is triaged before the pipeline takes it on. The triager decides from the issue and the investigator's findings: `feature` (also tasks, docs and investigations) and `bug-confirmed` go on, and `take-issue` copies the issue as it was filed into `issue.md`. `bug-unconfirmed` and `bug-fixed` stop the case in state `rejected`, in auto mode too, and `triage.md` says how to confirm the bug. The orchestrator then asks you whether the case goes on anyway; `take-issue <case> --override "<your words>"` takes it on. A bug counts as confirmed only when cited code at the base commit produces it: agents never run anything on hardware, so a bug only hardware can show stops as unconfirmed. `take-issue` refuses an issue from GitHub without a triage. `advance <case> triage` triages again.
 
 **Facts.** Only the investigator searches the code, its history and Glean. Only the triager, the planner and the reviewer may ask it, and the orchestrator carries their questions. `run spawn` refuses any other requester. The planner and the reviewer have no search tools. The test writer and the implementer work in the code they change and report a missing fact as a gap in the plan.
 
@@ -145,7 +149,7 @@ Runtime data is in `.issue-pipeline/` at the repository root. The directory igno
     .issue-pipeline/
       cases/<case>/        status.json, issue.source.md, issue.md, triage.md, findings/, design.md, plan.md, feedback/,
                            review/, tests.md, impl-report.md, gates/, hardware/, report.md, pr-text.md,
-                           pr-description.md, decisions.md, pr-link.txt, outcome.md, run.jsonl
+                           pr-description.md, decisions.md, pr-link.txt, ci/, outcome.md, run.jsonl
       checkouts/<case>/    a clone of the base history only, without a remote, on the case branch
       tt-metal.git/        tt-metal's main for the investigator: the latest commit only, no history or working tree;
                            refs/cases/<case> pins the commit each case reads
@@ -153,7 +157,8 @@ Runtime data is in `.issue-pipeline/` at the repository root. The directory igno
                            leak scan looks for
       ledger.jsonl         one line per resolved issue: time and cost
       budget/              one file per agent: tool calls, context size, model
-      proposals/           papa's patches, and applied.md: what papa-apply applied and left
+      proposals/           papa's patches; applied.md: what papa-apply applied and left; apply-state.json: how far
+                           papa-apply got, shared by every case of the papa run
       leak-patterns.txt    your own patterns for the leak scan, one regular expression per line
 
 The clone starts from `base_ref` in `config.json`. Type checks and tests need the native module there: `run provision <case>` copies it from your working tree when the native sources match, and otherwise you run `make` in the checkout.
@@ -176,7 +181,8 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `scope-check` | changed files against the plan's `## Files` list and the Deviations the roles reported |
 | `pr` | assembles the PR description and `decisions.md`, scans the pull request for internal information |
 | `open-pr` | pushes the branch without force; opens a draft pull request, or prints a link that opens one |
-| `papa-apply` | applies papa's patches to the role files and their history files, unless a patch takes a file over its word limit; leaves every other patch for you |
+| `ci` | auto mode, after `open-pr`: waits for the pull request's first CI run; a failing test in a module the branch changed starts another iteration, other failures are only listed |
+| `papa-apply` | applies papa's patches to the role files and their history files; a patch that takes a file over its word limit goes back to papa once, then to you; leaves every other patch for you |
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
 | `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
 | `timeline` | a case's events in UTC with its pauses (`--gap` minutes with no agent, build or hardware run going on), and its active time |
@@ -184,7 +190,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `guard-stop` | a Stop hook in `.claude/settings.json`: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
 | `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
 
-The orchestrator's hooks are in `.claude/settings.json`, so they also guard a session that follows `/resolve-issue` by hand. They run in every session of this repository, and `hook.py` starts the script only in a session that drives a case. A case waiting at a gate the developer kept leaves the session free. `python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'` tests the guards; run it after changing one. The hooks run only in a trusted workspace. To avoid a permission prompt per check, allow `Bash(.claude/pipeline/run *)` in `.claude/settings.local.json`.
+The orchestrator's hooks are in `.claude/settings.json`, so they also guard a session that follows `/resolve-issue` by hand. They run in every session of this repository, and `hook.py` starts the script only in a session that drives a case. A case waiting at a gate the developer kept leaves the session free. `python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'` tests the guards, papa-apply, the diagnosis route and `run ci`; run it after changing them. The hooks run only in a trusted workspace. To avoid a permission prompt per check, allow `Bash(.claude/pipeline/run *)` in `.claude/settings.local.json`.
 
 ## Changing the pipeline
 

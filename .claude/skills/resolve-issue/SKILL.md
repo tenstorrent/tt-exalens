@@ -44,7 +44,7 @@ The issue is taken as it was filed: nobody rewrites it, and there is no issue ga
 
 - **A GitHub issue** (a link): run `.claude/pipeline/run new-case <slug>` with a slug of three to five words (add `--mode auto` for auto mode and `--name <branch>` if the developer named a branch), then `fetch-issue <case> <link>` and `advance <case> triage`. Start the triager without counting anything. If it returns `needs-facts`, carry its questions once, as in "Carrying questions". Then:
   - `feature` or `bug-confirmed`: run `.claude/pipeline/run take-issue <case>`. It copies the issue as it is into `issue.md` and names the branch from its title. Go on with stage 1.
-  - `bug-unconfirmed` or `bug-fixed`: run `advance <case> rejected`. If it refuses because the triager asked nothing, continue the triager once as the refusal says, carry its questions, and take its new verdict. The case stops there, in auto mode too. Tell the developer the verdict, the reason and the "To confirm" commands from `triage.md`.
+  - `bug-unconfirmed` or `bug-fixed`: run `advance <case> rejected`. The case stops there, in auto mode too. Tell the developer the verdict, the reason and the "To confirm" commands from `triage.md`, and ask whether the case goes on anyway, also in auto mode. If they say so, run `take-issue <case> --override "<their words>"`.
 - **An issue file:** run `.claude/pipeline/run new-case <slug> --issue-file <path>`, then `take-issue <case>`. The file is taken as it is.
 - **A case id** in state `issue_ready`: begin with stage 1.
 - **`--resume <case>`,** or a case in any later state: run `status` and continue from the line `next:`.
@@ -59,7 +59,7 @@ The issue is taken as it was filed: nobody rewrites it, and there is no issue ga
 4. Its report ends with a block: `RESULT`, `OUTPUT`, `SUMMARY`, and sometimes `QUESTIONS`, `REMAINING` or `BLOCKER`. Record it with `.claude/pipeline/run log <case> <role> return --note "<RESULT>" --agent <agent id>`. For the planner and the reviewer also run `.claude/pipeline/run set <case> agent.<role> <id>`.
 5. Act on `RESULT`:
    - `done`: continue the stage.
-   - `needs-facts`, from the planner or the reviewer only: see "Carrying questions".
+   - `needs-facts`, from the triager, the planner or the reviewer only: see "Carrying questions".
    - `partial`: the role reached its context budget. Start the same role again through `spawn`: a fresh agent continues from the files. For an investigator, send each line of `REMAINING` as a new question with `--after <its findings file>`, once, unless only a built file or a run can answer it (see "Carrying questions"). For a reviewer add `--after <its review file>`.
    - `blocked`: guided mode, see "Stops"; auto mode, see "Auto mode: no stops".
    - A `HARDWARE:` line, with any result: see "Hardware runs".
@@ -100,13 +100,13 @@ After the approval: with the verdict `plan-only`, go to stage 4 and write the sh
 
 1. `.claude/pipeline/run advance <case> testing`. If it says the checkout is not ready, run `.claude/pipeline/run build <case>` in the background and wait for it: it copies the native module from the developer's tree, or runs make in the checkout, which can take many minutes. Then advance again. If the build fails, guided mode stops with its message; auto mode advances anyway, and the script records that tests and type checks could not run.
 2. Start the test writer.
-3. `.claude/pipeline/run advance <case> implementing`. If it refuses, run `count <case> test_retries`, write the refusal into a feedback file (`path <case> feedback tests`), and start the test writer again.
+3. `.claude/pipeline/run advance <case> implementing`. If it refuses because the tests are not ready, run `count <case> test_retries`, write the refusal into a feedback file (`path <case> feedback tests`), and start the test writer again.
 
 ### 3. Implement, review once, address the comments
 
 The order is fixed: implementation, one review, the comments addressed once, then a final outside review of the finished diff. There is no second full review unless the developer asks for one.
 
-1. **Implementation.** Start the implementer. Then run `.claude/pipeline/run build <case>` in the background and wait for it: after a change in `ttexalens/cpp/` or `riscv-src/` it rebuilds the checkout, which can take many minutes. Then run `.claude/pipeline/run gates <case>` and `.claude/pipeline/run scope-check <case>`. If either fails, run `.claude/pipeline/run count <case> fixes` and start the implementer again: it reads the gates log, which names the build log. When `gates` says every failure is in a test file, follow its `next:` line instead: the test writer fixes them. Put a scope-check failure into a feedback file first. In auto mode, once `count` reports the cap, go on to the next `advance`: the script records what still fails for the report.
+1. **Implementation.** Start the implementer. Then run `.claude/pipeline/run build <case>` in the background and wait for it: after a change in `ttexalens/cpp/` or `riscv-src/` it rebuilds the checkout. Then run `.claude/pipeline/run gates <case>` and `.claude/pipeline/run scope-check <case>`. If either fails, run `.claude/pipeline/run count <case> fixes` and start the implementer again: it reads the gates log. When `gates` says every failure is in a test file, follow its `next:` line instead: the test writer fixes them. Put a scope-check failure into a feedback file first. In auto mode, once `count` reports the cap, go on to the next `advance`: the script records what still fails for the report.
 2. **Review.** `.claude/pipeline/run advance <case> reviewing`, then start the reviewer with `--mode diff` and, at the same time, the outside reviewer (`.claude/pipeline/run spawn <case> outside-reviewer`), which sees only the issue and the diff and asks nothing. Carry the reviewer's questions once. Leaving the review round needs both reviews.
 3. **Addressing the comments.** Route the findings of both review files, each once:
 
@@ -181,15 +181,18 @@ Then stages 5 and 6, in both modes.
 
 ### 5. Pull request
 
-Run `.claude/pipeline/run open-pr <case>`. It pushes the case branch to the developer's remote, never with force, retrying a few times when the push fails. With `GH_TOKEN` or `GITHUB_TOKEN` in the environment it opens a draft pull request from `pr-description.md`, or updates the description of one that is already open. Without a token it prints a link to the filled-in pull request form, where the developer picks "Create draft pull request". If the push still fails, it prints the push command: give it to the developer, and go on with stage 6.
+Run `.claude/pipeline/run open-pr <case>`. It pushes the case branch to the developer's remote. With `GH_TOKEN` or `GITHUB_TOKEN` in the environment it opens a draft pull request from `pr-description.md`, or updates the description of one that is already open; without a token it prints a link that opens one. If the push fails, it prints the push command: give it to the developer, and go on with stage 6.
+
+In auto mode, then run `.claude/pipeline/run ci <case>` in the background and wait for it: it reads the pull request's first CI run, and a failing test that the branch changed starts another iteration. Follow its `next:` line.
 
 ### 6. Role updates
 
-Run `.claude/pipeline/run papa <case>`, start papa with exactly the prompt it prints, and wait for it. Then run `.claude/pipeline/run papa-apply <case>`. It applies papa's patches to the role files under `.claude/agents/` and `.claude/skills/` and their history files without asking anyone, unless a patch takes a role file over its word limit, and leaves every other patch, such as one for `AGENTS.md`, in the proposals directory for the developer.
+Run `.claude/pipeline/run papa <case>`, start papa with exactly the prompt it prints, and wait for it. Then run `.claude/pipeline/run papa-apply <case>`. It applies papa's patches to the role files under `.claude/agents/` and `.claude/skills/` and their history files without asking anyone, unless a patch takes a role file over its word limit, and leaves every other patch, such as one for `AGENTS.md`, in the proposals directory for the developer. If it sends patches back to papa, continue papa once as it says, then run `papa-apply` again.
 
 Then tell the developer:
 
 - the pull request: its address, or the link that opens it, or the push command if the push failed,
+- the `**CI:**` line, when `ci` ran,
 - `decisions.md`, the decisions to review instead of the whole change,
 - what `papa-apply` applied and what it left for them,
 - the open findings, the accepted failures and the "Not verified" list,
@@ -212,7 +215,7 @@ First do everything that does not depend on the answer. Then stop with one cruci
 
 ## Auto mode: no stops
 
-Nobody answers, so nothing stops for an answer. Every crucial question that guided mode would ask becomes a decision: the role, or you, takes the recommended answer and records it as a `- **Question:** ... **Decision:** ...` bullet. `decisions.md` and the pull request list them all for the developer to review. The run ends after stage 6, once `approve result ... --by auto` or `finish` has closed the case, the pull request is open, or its push failed, and papa has run. Never run `advance <case> blocked`, never ask the developer, and never end your turn while the case is open and nothing runs in the background: the Stop hook sends you back.
+Nobody answers, so nothing stops for an answer. Every crucial question that guided mode would ask becomes a decision: the role, or you, takes the recommended answer and records it as a `- **Question:** ... **Decision:** ...` bullet. `decisions.md` and the pull request list them all for the developer to review. The run ends after stage 6, once `approve result ... --by auto` or `finish` has closed the case, the pull request is open and its CI read, or its push failed, and papa has run. Never run `advance <case> blocked`, never ask the developer, and never end your turn while the case is open and nothing runs in the background: the Stop hook sends you back.
 
 | Situation | What you do |
 |---|---|
