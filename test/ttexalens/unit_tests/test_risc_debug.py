@@ -10,7 +10,9 @@ from test.ttexalens.unit_tests.program_writer import RiscvProgramWriter
 from ttexalens import Context, write_to_device
 from ttexalens.device import Device
 from ttexalens.hardware.baby_risc_debug import BabyRiscDebugWatchpointState, get_register_index
+from ttexalens.hardware.blackhole.baby_risc_debug import BlackholeBabyRiscDebug, riscv_next_instruction_address
 from ttexalens.exceptions import RiscHaltError
+from ttexalens.memory_access import RiscDebugMemoryAccess
 
 
 @parameterized_class(
@@ -1366,6 +1368,151 @@ class TestDebugging(unittest.TestCase):
         self.assertTrue(self.core_sim.is_halted(), "Core should be halted.")
         self.assertFalse(self.core_sim.is_ebreak_hit(), "ebreak should not be the cause.")
 
+    def test_debug_read_on_running_core(self):
+        """Test that reading memory through the debug interface does not corrupt a running loop on blackhole."""
+        if not self.device.is_blackhole() or self.core_sim.location.noc_block.block_type != "functional_workers":
+            self.skipTest("This test is only for blackhole Tensix cores.")
+
+        noc_addr = self.core_sim.risc_debug.baby_risc_info.l1.translate_to_noc_address(0x10000)
+        assert noc_addr is not None, "Translated NOC address should not be None."
+        self.core_sim.write_data_checked(noc_addr, [0, 0, 0, 0x5A5A0000, 0, 0, 0x5A5A0000, 0, 0, 0, 0, 0, 0xDEB60000])
+
+        self.program_writer.append_lui(10, 0x10000)
+        self.program_writer.append_load_constant_to_register(14, 0x40008)
+        self.program_writer.append(0x7C072073)  # csrrs x0, 0x7c0, x14
+        self.program_writer.append(0x7C002773)  # csrrs x14, 0x7c0, x0
+        self.program_writer.append_sw(14, 10, 0x0C)
+        self.program_writer.append_addi(12, 0, 0)
+        loop_address = self.program_writer.current_address
+        self.program_writer.append_lw(11, 10, 0x00)
+        self.program_writer.append_addi(11, 11, 1)
+        self.program_writer.append_sw(11, 10, 0x00)
+        self.program_writer.append_addi(12, 12, 1)
+        self.program_writer.append_lw(13, 10, 0x04)
+        self.program_writer.append_bne(8, 13, 0)
+        self.program_writer.append_loop(loop_address)
+        self.program_writer.append_lw(11, 10, 0x00)
+        self.program_writer.append_sw(11, 10, 0x10)
+        self.program_writer.append_sw(12, 10, 0x14)
+        self.program_writer.append(0x7C002773)  # csrrs x14, 0x7c0, x0
+        self.program_writer.append_sw(14, 10, 0x18)
+        self.program_writer.append_sw(13, 10, 0x1C)
+        self.program_writer.append_lui(15, 0xD09E0000)
+        self.program_writer.append_sw(15, 10, 0x20)
+        self.program_writer.append_while_true()
+        self.program_writer.write_program()
+
+        def loop_runs() -> bool:
+            count = self.core_sim.read_data(noc_addr)
+            changed = any(self.core_sim.read_data(noc_addr) != count for _ in range(1000))
+            return changed and self.core_sim.read_data(noc_addr + 0x20) == 0
+
+        memory_access = RiscDebugMemoryAccess(self.core_sim.risc_debug)
+
+        def read_probe() -> int:
+            buffer = bytearray(4)
+            memory_access.read(0x10030, buffer)
+            return int.from_bytes(buffer, byteorder="little")
+
+        self.core_sim.set_reset(False)
+        self.assertTrue(loop_runs(), "Loop should run.")
+
+        for _ in range(20):
+            self.assertEqual(read_probe(), 0xDEB60000)
+        self.assertTrue(loop_runs(), "Loop should run after debug reads.")
+
+        self.core_sim.write_data_checked(noc_addr + 0x04, 0x57095709)
+        self.assertTrue(any(self.core_sim.read_data(noc_addr + 0x20) == 0xD09E0000 for _ in range(1000)))
+        count = self.core_sim.read_data(noc_addr)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x10), count)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x14), count)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x1C), 0x57095709)
+        csr_set = self.core_sim.read_data(noc_addr + 0x0C)
+        self.assertEqual(csr_set & 0x40008, 0x40008)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x18), csr_set)
+
+        for _ in range(5):
+            self.assertEqual(read_probe(), 0xDEB60000)
+        self.assertFalse(self.core_sim.is_halted(), "Core should not be halted.")
+        self.assertEqual(self.core_sim.read_data(noc_addr), count)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x10), count)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x14), count)
+        self.core_sim.halt()
+        self.assertPcEquals(0x58)
+
+    @parameterized.expand([(0,), (2,)])
+    def test_continue_from_ebreak_keeps_csr(self, debug_reads):
+        """Test that continuing from ebreak keeps CSR 0x7c0 on blackhole, with and without debug reads."""
+        if not self.device.is_blackhole() or self.core_sim.location.noc_block.block_type != "functional_workers":
+            self.skipTest("This test is only for blackhole Tensix cores.")
+
+        noc_addr = self.core_sim.risc_debug.baby_risc_info.l1.translate_to_noc_address(0x10000)
+        assert noc_addr is not None, "Translated NOC address should not be None."
+        self.core_sim.write_data_checked(noc_addr, [0, 0, 0, 0x5A5A0000, 0, 0, 0x5A5A0000, 0, 0, 0, 0, 0, 0xDEB60000])
+
+        self.program_writer.append_lui(10, 0x10000)
+        self.program_writer.append_load_constant_to_register(14, 0x40008)
+        self.program_writer.append(0x7C072073)  # csrrs x0, 0x7c0, x14
+        self.program_writer.append(0x7C002773)  # csrrs x14, 0x7c0, x0
+        self.program_writer.append_sw(14, 10, 0x0C)
+        self.program_writer.append_lw(11, 10, 0x00)
+        self.program_writer.append_addi(11, 11, 1)
+        self.program_writer.append_sw(11, 10, 0x00)
+        self.program_writer.append_lui(14, 0x5A5A0000)
+        self.program_writer.append_ebreak()
+        self.program_writer.append(0x7C002773)  # csrrs x14, 0x7c0, x0
+        self.program_writer.append_sw(14, 10, 0x18)
+        self.program_writer.append_lui(15, 0xD09E0000)
+        self.program_writer.append_sw(15, 10, 0x20)
+        self.program_writer.append_while_true()
+        self.program_writer.write_program()
+
+        self.core_sim.set_reset(False)
+        self.assertTrue(any(self.core_sim.is_halted() for _ in range(1000)), "Core should be halted.")
+        self.assertTrue(self.core_sim.is_ebreak_hit(), "ebreak should be the cause.")
+        csr_set = self.core_sim.read_data(noc_addr + 0x0C)
+        self.assertEqual(csr_set & 0x40008, 0x40008)
+        self.assertEqual(self.core_sim.debug_hardware.read_csr(0x7C0), csr_set)
+
+        for _ in range(debug_reads):
+            self.assertEqual(self.core_sim.risc_debug.read_memory(0x10030), 0xDEB60000)
+        self.core_sim.continue_execution()
+
+        self.assertTrue(any(self.core_sim.read_data(noc_addr + 0x20) == 0xD09E0000 for _ in range(1000)))
+        self.assertEqual(self.core_sim.read_data(noc_addr), 1)
+        self.assertEqual(self.core_sim.read_data(noc_addr + 0x18), csr_set)
+        self.assertFalse(self.core_sim.is_halted(), "Core should not be halted.")
+
+    def test_debug_register_32_after_halt(self):
+        """Test that debug register 32 holds the last completed instruction after a halt on blackhole."""
+        if not self.device.is_blackhole() or self.core_sim.location.noc_block.block_type != "functional_workers":
+            self.skipTest("This test is only for blackhole Tensix cores.")
+
+        self.program_writer.append_addi(5, 0, 0)
+        self.program_writer.append_addi(6, 0, 0)
+        loop_address = self.program_writer.current_address
+        self.program_writer.append_addi(5, 5, 1)
+        self.program_writer.append_addi(6, 6, 1)
+        self.program_writer.append_loop(loop_address)
+        self.program_writer.write_program()
+
+        risc_debug = self.core_sim.risc_debug
+        assert isinstance(risc_debug, BlackholeBabyRiscDebug)
+        self.core_sim.set_reset(False)
+
+        for _ in range(20):
+            self.core_sim.halt()
+            offset = self.core_sim.debug_hardware.read_gpr(32) - self.core_sim.program_base_address
+            self.assertIn(offset, (8, 12, 16))
+            self.assertEqual(
+                (self.core_sim.read_gpr(5) - self.core_sim.read_gpr(6)) & 0xFFFFFFFF, 1 if offset == 8 else 0
+            )
+            self.assertEqual(
+                risc_debug._next_instruction_address() - self.core_sim.program_base_address,
+                {8: 12, 12: 16, 16: 8}[offset],
+            )
+            self.core_sim.continue_execution()
+
     def test_bne_with_debug_without_bp(self):
         """Test running 48 bytes of generated code that confirms that there is no problem with BNE when debugging hardware is enabled and branch prediction is disabled."""
 
@@ -1437,3 +1584,23 @@ class TestDebugging(unittest.TestCase):
         self.core_sim.halt()
         self.assertTrue(self.core_sim.is_halted(), "Core should be halted.")
         self.assertFalse(self.core_sim.is_ebreak_hit(), "ebreak should not be the cause.")
+
+
+class TestRiscvNextInstructionAddress(unittest.TestCase):
+    @parameterized.expand(
+        [
+            (0x24, 0x00052583, {}, 0x28),  # lw x11, 0(x10)
+            (0x38, 0x00069463, {13: 0, 0: 0}, 0x3C),  # bne x13, x0, +8, not taken
+            (0x38, 0x00069463, {13: 0x57095709, 0: 0}, 0x40),  # bne x13, x0, +8, taken
+            (0x3C, 0xFE9FF06F, {}, 0x24),  # jal x0, -24
+            (0x100, 0x00008067, {1: 0x1235}, 0x1234),  # jalr x0, x1, 0
+            (0x100, 0xFFC780E7, {15: 0x2000}, 0x1FFC),  # jalr x1, x15, -4
+            (0x100, 0x000080E7, {1: 0x104}, None),  # jalr x1, x1, 0
+            (0x100, 0x0062C863, {5: 0xFFFFFFFF, 6: 1}, 0x110),  # blt x5, x6, +16
+            (0x100, 0x0062E863, {5: 0xFFFFFFFF, 6: 1}, 0x104),  # bltu x5, x6, +16
+            (0x100, 0xFE000CE3, {0: 0}, 0xF8),  # beq x0, x0, -8
+            (0x100, 0x00000001, {}, None),  # 16-bit encoding
+        ]
+    )
+    def test_next_instruction_address(self, address, instruction, registers, expected):
+        self.assertEqual(riscv_next_instruction_address(address, instruction, registers.__getitem__), expected)
