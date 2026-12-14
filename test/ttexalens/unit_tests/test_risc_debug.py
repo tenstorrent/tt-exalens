@@ -1403,6 +1403,7 @@ class TestDebugging(unittest.TestCase):
         self.program_writer.append_sw(13, 10, 0x1C)
         self.program_writer.append_lui(15, 0xD09E0000)
         self.program_writer.append_sw(15, 10, 0x20)
+        park_offset = self.program_writer.current_address - self.program_writer.start_address
         self.program_writer.append_while_true()
         self.program_writer.write_program()
 
@@ -1442,7 +1443,7 @@ class TestDebugging(unittest.TestCase):
         self.assertEqual(self.core_sim.read_data(noc_addr + 0x10), count)
         self.assertEqual(self.core_sim.read_data(noc_addr + 0x14), count)
         self.core_sim.halt()
-        self.assertPcEquals(0x58)
+        self.assertPcEquals(park_offset)
 
     @parameterized.expand([(0,), (2,)])
     def test_continue_from_ebreak_keeps_csr(self, debug_reads):
