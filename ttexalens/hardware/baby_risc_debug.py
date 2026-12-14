@@ -54,8 +54,6 @@ COMMAND_READ_MEMORY = 0x00000020
 COMMAND_WRITE_MEMORY = 0x00000040
 COMMAND_FLUSH_REGISTERS = 0x00000080
 COMMAND_FLUSH = 0x00000100
-COMMAND_READ_CSR = 0x00000200  # Blackhole only
-COMMAND_WRITE_CSR = 0x00000400  # Blackhole only
 COMMAND_DEBUG_MODE = 0x80000000
 
 # Watchpoint - REG_HW_WATCHPOINT_SETTINGS
@@ -444,38 +442,6 @@ class BabyRiscDebugHardware:
         self.__riscv_write(REG_COMMAND_ARG_1, value)
         self.__riscv_write(REG_COMMAND_ARG_0, reg_index)
         self.__riscv_write(REG_COMMAND, COMMAND_DEBUG_MODE + COMMAND_WRITE_REGISTER)
-
-    def read_csr(self, csr_index: int) -> int:
-        """
-        Read a control and status register of a halted core through the debug module.
-        Only the Blackhole debug module has this command.
-
-        Args:
-            csr_index (int): CSR number.
-
-        Returns:
-            int: Value of the CSR.
-        """
-        if util.TRACE_ENABLED:
-            util.TRACE(f"  read_csr(0x{csr_index:03x})")
-        self.__riscv_write(REG_COMMAND_ARG_0, csr_index)
-        self.__riscv_write(REG_COMMAND, COMMAND_DEBUG_MODE + COMMAND_READ_CSR)
-        return self.__riscv_read(REG_COMMAND_RETURN_VALUE)
-
-    def write_csr(self, csr_index: int, value: int) -> None:
-        """
-        Write a control and status register of a halted core through the debug module.
-        Only the Blackhole debug module has this command.
-
-        Args:
-            csr_index (int): CSR number.
-            value (int): Value to write.
-        """
-        if util.TRACE_ENABLED:
-            util.TRACE(f"  write_csr(0x{csr_index:03x}, 0x{value:08x})")
-        self.__riscv_write(REG_COMMAND_ARG_1, value)
-        self.__riscv_write(REG_COMMAND_ARG_0, csr_index)
-        self.__riscv_write(REG_COMMAND, COMMAND_DEBUG_MODE + COMMAND_WRITE_CSR)
 
     def read_memory(self, addr) -> int:
         if self.enable_asserts:

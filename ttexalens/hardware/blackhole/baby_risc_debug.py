@@ -6,11 +6,23 @@ from contextlib import contextmanager
 from typing import Callable
 
 from ttexalens import util
-from ttexalens.hardware.baby_risc_debug import BabyRiscDebug
+from ttexalens.hardware.baby_risc_debug import (
+    BabyRiscDebug,
+    BabyRiscDebugHardware,
+    COMMAND_DEBUG_MODE,
+    REG_COMMAND,
+    REG_COMMAND_ARG_0,
+    REG_COMMAND_ARG_1,
+    REG_COMMAND_RETURN_VALUE,
+)
 from ttexalens.hardware.baby_risc_info import BabyRiscInfo
 from ttexalens.exceptions import TTException
 
 CSR_CFG0 = 0x7C0
+
+# Command register bits that only the Blackhole debug module has
+COMMAND_READ_CSR = 0x00000200
+COMMAND_WRITE_CSR = 0x00000400
 
 
 def riscv_next_instruction_address(address: int, instruction: int, read_gpr: Callable[[int], int]) -> int | None:
@@ -81,7 +93,43 @@ def riscv_next_instruction_address(address: int, instruction: int, read_gpr: Cal
     return (address + 4) & 0xFFFFFFFF
 
 
+class BlackholeBabyRiscDebugHardware(BabyRiscDebugHardware):
+    def read_csr(self, csr_index: int) -> int:
+        """
+        Read a control and status register of a halted core through the debug module.
+        Only the Blackhole debug module has this command.
+
+        Args:
+            csr_index (int): CSR number.
+
+        Returns:
+            int: Value of the CSR.
+        """
+        if util.TRACE_ENABLED:
+            util.TRACE(f"  read_csr(0x{csr_index:03x})")
+        self._riscv_write(REG_COMMAND_ARG_0, csr_index)
+        self._riscv_write(REG_COMMAND, COMMAND_DEBUG_MODE + COMMAND_READ_CSR)
+        return self._riscv_read(REG_COMMAND_RETURN_VALUE)
+
+    def write_csr(self, csr_index: int, value: int) -> None:
+        """
+        Write a control and status register of a halted core through the debug module.
+        Only the Blackhole debug module has this command.
+
+        Args:
+            csr_index (int): CSR number.
+            value (int): Value to write.
+        """
+        if util.TRACE_ENABLED:
+            util.TRACE(f"  write_csr(0x{csr_index:03x}, 0x{value:08x})")
+        self._riscv_write(REG_COMMAND_ARG_1, value)
+        self._riscv_write(REG_COMMAND_ARG_0, csr_index)
+        self._riscv_write(REG_COMMAND, COMMAND_DEBUG_MODE + COMMAND_WRITE_CSR)
+
+
 class BlackholeBabyRiscDebug(BabyRiscDebug):
+    DEBUG_HARDWARE_CLASS = BlackholeBabyRiscDebugHardware
+
     # CSRs that firmware writes. The debug FLUSH command resets every CSR,
     # so these are read before it and written back after it.
     CSRS_RESTORED_AFTER_FLUSH: tuple[int, ...] = (CSR_CFG0,)
@@ -106,11 +154,11 @@ class BlackholeBabyRiscDebug(BabyRiscDebug):
         super().cont()
 
     def _read_saved_csrs(self) -> dict[int, int]:
-        assert self.debug_hardware is not None, "Debug hardware is not initialized"
+        assert isinstance(self.debug_hardware, BlackholeBabyRiscDebugHardware), "Debug hardware is not initialized"
         return {csr: self.debug_hardware.read_csr(csr) for csr in self.CSRS_RESTORED_AFTER_FLUSH}
 
     def _flush_and_restore_csrs(self, pc_address: int, saved_csrs: dict[int, int]) -> None:
-        assert self.debug_hardware is not None, "Debug hardware is not initialized"
+        assert isinstance(self.debug_hardware, BlackholeBabyRiscDebugHardware), "Debug hardware is not initialized"
         self.debug_hardware.flush(pc_address)
         for csr, value in saved_csrs.items():
             self.debug_hardware.write_csr(csr, value)
