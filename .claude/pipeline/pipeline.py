@@ -1001,11 +1001,10 @@ def scope_problems(case_id: str) -> list[str]:
         if (case / name).is_file()
     )
     changed = git(checkout, "diff", "--name-only", status["base_sha"], "HEAD").splitlines()
-    docs = branch_docs(status)
     return [
         f"changed but neither in the plan's Files list nor named under Deviations in impl-report.md or tests.md: {name}"
         for name in changed
-        if name not in planned and name not in reported and not (docs and name.startswith(docs))
+        if name not in planned and name not in reported and not generated_only(status, name)
     ]
 
 
@@ -1015,14 +1014,21 @@ def require_clean(checkout: Path) -> None:
         die(f"uncommitted changes in the checkout:\n{dirty}")
 
 
+def generated_only(status: Status, name: str) -> bool:
+    """A file on the branch that only the pipeline writes: its own documents, and the app docs it committed from a
+    hardware run."""
+    docs = branch_docs(status)
+    return bool(docs and name.startswith(docs)) or (name == APP_DOCS and bool(status.get("app_docs")))
+
+
 def covers(status: Status, checkout: Path, sha: str) -> bool:
-    """A check of commit sha holds for the current commit: it is that commit, or later commits only add the
-    pipeline's own documents."""
-    head, docs = git(checkout, "rev-parse", "HEAD"), branch_docs(status)
+    """A check of commit sha holds for the current commit: it is that commit, or later commits only add files the
+    pipeline generates."""
+    head = git(checkout, "rev-parse", "HEAD")
     if not sha or sha == head:
         return sha == head
     later = git(checkout, "diff", "--name-only", sha, head, check=False).splitlines()
-    return bool(docs) and bool(later) and all(name.startswith(docs) for name in later)
+    return bool(later) and all(generated_only(status, name) for name in later)
 
 
 def covers_code(status: Status, checkout: Path, sha: str) -> bool:
@@ -1031,8 +1037,7 @@ def covers_code(status: Status, checkout: Path, sha: str) -> bool:
     if covers(status, checkout, sha):
         return True
     later = git(checkout, "diff", "--name-only", sha, "HEAD", check=False).splitlines() if sha else []
-    docs = branch_docs(status)
-    return bool(later) and all(name.startswith(RED_KEEP) or bool(docs and name.startswith(docs)) for name in later)
+    return bool(later) and all(name.startswith(RED_KEEP) or generated_only(status, name) for name in later)
 
 
 def gates_ok(status: Status, checkout: Path) -> bool:
@@ -1595,7 +1600,7 @@ def final_review_missing(case_id: str) -> str:
         for path in map(Path, existing(case_dir(case_id), "review/*-outside.md"))
         if path.stat().st_size > 0 and path.stat().st_mtime >= started
     ]
-    return "" if seen == head and written else head
+    return "" if seen and written and covers(load_status(case_id), checkout_dir(case_id), seen) else head
 
 
 def outside_review_missing(case_id: str) -> str | None:
@@ -2319,6 +2324,7 @@ say "done"
 """
 )
 DOCS_PATTERN = r"^PIPELINE: docs ([\w-]+)\n(.*?)^PIPELINE: docs exit (-?\d+) \1\n(.*?)^PIPELINE: docs end \1$"
+APP_DOCS = "docs/ttexalens-app-docs.md"
 # what an example's captured output shows when the command did not run: an unknown command or a usage message
 DOC_ERROR = re.compile(r"not found, use 'help'|^Usage:|Traceback \(most recent", re.MULTILINE)
 
@@ -2604,6 +2610,82 @@ def command_check(checkout: Path, module: str, generated: str, code: int) -> dic
     outputs = re.findall(r"^Output:\n```\n(.*?)\n```", generated, re.MULTILINE | re.DOTALL)
     ran = min(len([output for output in outputs if not DOC_ERROR.search(output)]), len(examples))
     return {"ok": ran == len(examples), "title": title, "text": f"{ran} of {len(examples)} examples ran"}
+
+
+def app_docs_spliced(checkout: Path, current: str, generated: dict[str, str]) -> str:
+    """The app docs with each regenerated command's section in place of its old one, a new command where make docs
+    puts it (in the order of the module files), and the whitespace as pre-commit leaves it."""
+    chunks = [chunk for chunk in re.split(r"(?m)^(?=## )", current) if chunk]
+    modules = command_modules(checkout)
+
+    def heading(chunk: str) -> str:
+        return chunk.split("\n", 1)[0]
+
+    def title(module: str) -> str:
+        long, short = modules.get(module, {}).get("long_name", ""), modules.get(module, {}).get("short_name", "")
+        return "## " + (f"{long} / {short}" if long and short else long or short)
+
+    for module, text in sorted(generated.items()):
+        index = next((i for i, chunk in enumerate(chunks) if heading(chunk) == heading(text)), None)
+        if index is not None:
+            chunks[index] = text
+            continue
+        later = {title(other) for other in modules if other > module}
+        index = next((i for i, chunk in enumerate(chunks) if heading(chunk) in later), len(chunks))
+        if index == len(chunks) and chunks:
+            chunks[-1] = chunks[-1].rstrip("\n") + "\n" * 7
+        chunks.insert(index, text)
+    return "\n".join(line.rstrip() for line in "".join(chunks).splitlines()).strip("\n") + "\n"
+
+
+def commit_app_docs(status: Status, checkout: Path, result: dict[str, Any]) -> str:
+    """After the docs board ran the examples of every changed command: put the sections it generated into the
+    branch's app docs, as make docs and pre-commit would, and commit them. What happened, '' when nothing ran."""
+    commands: dict[str, Any] = result.get("commands") or {}
+    log = Path(str(result.get("log") or ""))
+    if result.get("state") != "passed" or not commands or not log.is_file():
+        return ""
+    found = re.findall(DOCS_PATTERN, log.read_text(errors="replace"), re.MULTILINE | re.DOTALL)
+    generated = {module: text for module, _, _, text in found if module in commands and text.strip()}
+    if not all(check.get("ok") for check in commands.values()) or set(generated) != set(commands):
+        return ""
+    path = checkout / APP_DOCS
+    current = path.read_text() if path.is_file() else ""
+    updated = app_docs_spliced(checkout, current, generated)
+    titles = ", ".join(str(check.get("title") or module) for module, check in sorted(commands.items()))
+    if updated == current:
+        return f"app docs: the sections of {titles} are already up to date"
+    path.write_text(updated)
+    git(checkout, "add", "--", APP_DOCS)
+    code = 1
+    for _ in range(2):
+        try:
+            code = run_cmd(
+                [sys.executable, "-m", "pre_commit", "run", "--files", APP_DOCS], checkout, False, 900
+            ).returncode
+        except (OSError, subprocess.SubprocessError):
+            code = 1
+        git(checkout, "add", "--", APP_DOCS)
+        if code == 0:
+            break
+    hits = leak_hits("app docs", added_lines(git(checkout, "diff", "--cached", "--unified=0")))
+    if code != 0 or hits:
+        git(checkout, "reset", "--quiet", "--", APP_DOCS)
+        git(checkout, "checkout", "--", APP_DOCS)
+        why = "pre-commit does not pass on them" if code != 0 else "the output may be internal"
+        return f"app docs: not committed, {why}. Put app docs regeneration under Not verified" + "".join(
+            f"\n  {hit}" for hit in hits
+        )
+    git(checkout, "commit", "--quiet", "-m", f"Regenerate app docs for {titles}")
+    head = git(checkout, "rev-parse", "HEAD")
+    status["app_docs"] = {"head": head, "commands": sorted(commands), "time": now()}
+    log_event(status["id"], event="commit", role="pipeline", head=head, note="app docs")
+    mirrored = mirror(status)
+    save_status(status)
+    return (
+        f"app docs: committed {head[:9]}, the sections of {titles} as the {result.get('board') or 'docs board'} "
+        f"generated them; name {APP_DOCS} under Changes" + (f"\n{mirrored}" if mirrored else "")
+    )
 
 
 def noc_outcome(body: str, code: int) -> dict[str, Any]:
@@ -3489,8 +3571,6 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
     require_clean(checkout)
     head = git(checkout, "rev-parse", "HEAD")
     trial = args.dry_run or args.build_only
-    if not trial:
-        log_event(args.case, event="hardware-start", sha=head)
     own_names, own_commands, own_targets = hw_expected(status, checkout, head)
     if args.skip:
         if auto(status):
@@ -3539,6 +3619,7 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
     if not trial:
         bump(status, "hw_runs")
         save_status(status)
+        log_event(args.case, event="hardware-start", sha=head)
     directory = case / "hardware"
     directory.mkdir(parents=True, exist_ok=True)
     used = [int(match.group(1)) for path in directory.iterdir() if (match := re.match(r"(\d+)-", path.name))]
@@ -3638,6 +3719,10 @@ def cmd_hw_test(args: argparse.Namespace) -> None:
             print(
                 f"next: these pass without the fix: {', '.join(passing)}. They go to the test writer once: {red_route(status)}"
             )
+    if commands and docs_target in results:
+        docs_line = commit_app_docs(status, checkout, results.get(docs_target) or {})
+        if docs_line:
+            print(docs_line)
     if failing:
         print(
             f"next: tests fail on {', '.join(failing)}. {RUN} count {args.case} fixes, then start the implementer (it "
@@ -4020,6 +4105,10 @@ def cmd_triage(args: argparse.Namespace) -> None:
     if not triage_needed(status, checkout, head):
         die("the branch changes no code that tt-metal uses (hardware.triage.changes): no triage run is needed")
     targets = [target for target in TRIAGE_TARGETS if target in (args.target or TRIAGE_TARGETS)]
+    hardware = (status.get("hardware") or {}).get("targets") or {}
+    built = {str((hardware.get(target) or {}).get("sha") or "") for target in targets}
+    if len(built) == 1 and (tested := built.pop()) and tested != head and covers(status, checkout, tested):
+        head = tested  # the boards hold the build of the hardware run; later commits only add generated files
     if args.skip:
         if auto(status):
             die("auto mode does not skip triage: run triage; what cannot run is recorded for the report")
@@ -4047,7 +4136,6 @@ def cmd_triage(args: argparse.Namespace) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     used = [int(match.group(1)) for path in directory.iterdir() if (match := re.match(r"(\d+)-", path.name))]
     run = TriageRun(head, metal, build, tree, pins[0] if pins else "", directory, max(used, default=0) + 1)
-    hardware = (status.get("hardware") or {}).get("targets") or {}
     print(f"triage run {run.number:02d} of {head[:9]} with tt-metal {metal[:9]}: {', '.join(targets)}", flush=True)
 
     def one(target: str) -> dict[str, Any]:
@@ -5182,8 +5270,8 @@ def duration(seconds: float) -> str:
 def case_accounting(status: Status) -> dict[str, Any]:
     """Time and dollars of the case's latest iteration.
 
-    Time: from its first event to its close, less the time it waited for the developer (before each approval the
-    developer gave, and while blocked). Dollars: the model requests of the case's agents, and of the orchestrator
+    Time: from its first event to its close, or to now while something runs, less its pauses: gaps of ten minutes
+    or more with nothing running, such as waiting at a gate or while blocked. Dollars: the model requests of the case's agents, and of the orchestrator
     between its first and last event in each session, at the prices in config.json. The estimate adds Claude Code's
     own side calls, at each session's ratio, once a session has saved its total."""
     events = iteration_events(status, case_events(status["id"]))
@@ -5191,12 +5279,10 @@ def case_accounting(status: Status) -> dict[str, Any]:
         return {}
     closed = status["state"] == "closed"
     start, end = events[0]["t"], (events[-1]["t"] if closed else time.time())
-    waiting = 0.0
-    for previous, event in zip(events, events[1:]):
-        if (event.get("event") == "approve" and event.get("by") == "user") or (
-            previous.get("event") == "advance" and previous.get("target") == "blocked"
-        ):
-            waiting += event["t"] - previous["t"]
+    pauses = event_pauses([(event["t"], event) for event in events], PAUSE_GAP, None if closed else end)
+    if pauses and not closed and pauses[-1][1] == end:
+        end = pauses.pop()[0]  # an open case that waits: its time ends with its last event
+    waiting = sum(stop - begin for begin, stop in pauses)
     spans: dict[str, list[float]] = {}
     for event in events:
         session = str(event.get("session") or status.get("session") or "")
@@ -5254,7 +5340,7 @@ def accounting_line(accounting: dict[str, Any]) -> str:
     estimate = accounting.get("cost_usd_estimated")
     return (
         f"time: {duration(accounting['working_s'])} working, {duration(accounting['elapsed_s'])} in all "
-        f"({duration(accounting['waiting_s'])} waiting for the developer); cost: ${accounting['cost_usd']:.2f} for the "
+        f"({duration(accounting['waiting_s'])} paused: waiting for the developer, or nothing running); cost: ${accounting['cost_usd']:.2f} for the "
         "requests in the transcripts"
         + (f", about ${estimate:.2f} with Claude Code's own side calls" if estimate is not None else "")
         + (f"; no price for {', '.join(accounting['unknown_models'])}" if accounting.get("unknown_models") else "")
@@ -5289,6 +5375,37 @@ def record_accounting(status: Status) -> str:
 
 LONG_STARTS = {"build-start": "build", "hardware-start": "hardware", "triage-start": "triage"}
 LONGEST = 3 * 3600
+PAUSE_GAP = 10 * 60
+
+
+def event_pauses(
+    events: list[tuple[float, dict[str, Any]]], gap: float, until: float | None = None
+) -> list[tuple[float, float]]:
+    """The pauses among a case's events, (start, end): gaps of at least `gap` seconds while no agent and no build,
+    hardware or triage run was going on. With `until`, the time from the last event to it can be one too."""
+    agents: dict[str, list[float]] = {}
+    running: dict[str, float] = {}
+    found: list[tuple[float, float]] = []
+    previous: float | None = None
+    for moment, event in [*events, *([(until, {})] if until is not None else [])]:
+        if previous is not None:
+            busy = [start for starts in agents.values() for start in starts] + list(running.values())
+            idle = max([previous, *(start + LONGEST for start in busy)])
+            if moment - idle >= gap:
+                found.append((idle, moment))
+        kind, role = str(event.get("event")), str(event.get("role") or "")
+        if kind in ("spawn", "continue"):
+            agents.setdefault(role, []).append(moment)
+        elif kind == "return" and agents.get(role):
+            agents[role].pop(0)
+        elif kind == "advance":
+            agents.clear()
+        elif kind in LONG_STARTS:
+            running[LONG_STARTS[kind]] = moment
+        elif kind in ("build", "hardware", "hardware-request", "triage"):
+            running.pop("hardware" if kind == "hardware-request" else kind, None)
+        previous = moment
+    return found
 
 
 def describe_event(event: dict[str, Any]) -> str:
@@ -5317,42 +5434,28 @@ def cmd_timeline(args: argparse.Namespace) -> None:
     """The case's events in UTC, with the pauses: gaps of at least --gap minutes while no agent and no build,
     hardware or triage run was going on."""
     case_dir(args.case)
-    events = [json.loads(line) for line in (CASES / args.case / "run.jsonl").read_text().splitlines() if line.strip()]
-    agents: dict[str, list[float]] = {}
-    running: dict[str, float] = {}
-    previous: float | None = None
-    first: float | None = None
-    paused = 0.0
+    lines = (CASES / args.case / "run.jsonl").read_text().splitlines()
+    timed = [
+        (moment, event)
+        for event in map(json.loads, filter(str.strip, lines))
+        if (moment := parse_time(event.get("time"))) is not None
+    ]
+    pauses = event_pauses(timed, args.gap * 60)
+    ends = {end: start for start, end in pauses}
 
     def stamp(seconds: float) -> str:
         return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%m-%d %H:%M:%S")
 
-    for event in events:
-        moment = parse_time(event.get("time"))
-        if moment is None:
-            continue
-        first = moment if first is None else first
-        if previous is not None and moment - previous >= args.gap * 60:
-            busy = [start for starts in agents.values() for start in starts] + list(running.values())
-            if not any(previous - start < LONGEST for start in busy):
-                paused += moment - previous
-                print(f"{'':14}   -- pause of {duration(moment - previous)}: {stamp(previous)} to {stamp(moment)}")
-        kind, role = str(event.get("event")), str(event.get("role") or "")
-        if kind in ("spawn", "continue"):
-            agents.setdefault(role, []).append(moment)
-        elif kind == "return" and agents.get(role):
-            agents[role].pop(0)
-        elif kind in LONG_STARTS:
-            running[LONG_STARTS[kind]] = moment
-        elif kind in ("build", "hardware", "hardware-request", "triage"):
-            running.pop("hardware" if kind == "hardware-request" else kind, None)
+    for moment, event in timed:
+        if moment in ends:
+            start = ends.pop(moment)
+            print(f"{'':14}   -- pause of {duration(moment - start)}: {stamp(start)} to {stamp(moment)}")
         print(f"{stamp(moment)}  {describe_event(event)}")
-        previous = moment
-    if first is not None and previous is not None:
+    if timed:
+        elapsed, paused = timed[-1][0] - timed[0][0], sum(end - start for start, end in pauses)
         print(
-            f"elapsed {duration(previous - first)}, paused {duration(paused)}, "
-            f"active {duration(previous - first - paused)} (pauses: gaps of {args.gap} minutes or more with nothing "
-            "running)"
+            f"elapsed {duration(elapsed)}, paused {duration(paused)}, active {duration(elapsed - paused)} (pauses: "
+            f"gaps of {args.gap} minutes or more with nothing running)"
         )
 
 
