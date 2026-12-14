@@ -79,7 +79,7 @@ Write `tests.md` in the case directory:
     ## Added or changed
     | Test | File | Criterion or spec item | Red check |
     |---|---|---|---|
-    | `<Class.method>` | `<test file>` | <acceptance criterion or spec item> | <failed as expected, and why; or checked by the hardware run> |
+    | `TestSearch.test_empty_pattern_raises` | `test/ttexalens/unit_tests/test_search.py` | AC 1 | failed as expected: AssertionError |
 
     ## Deviations
     Where the tests differ from the spec, and why: cases merged, split, moved, added or left out, and test files outside the plan's Files. "None" if nothing.

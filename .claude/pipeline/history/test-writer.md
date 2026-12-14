@@ -4,7 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
-- 2026-12-14: reasons that told the story of #1308 (constexpr variables, `get_global`, the callstack local, the -O0 build) or #1302 became one general line each, or went where the rule explains itself; the cases stay listed below under the old wording. Logic that the plan moves from a command into the library is tested there. The output template's example row became placeholders.
+- 2026-12-14: reasons that told the story of #1308 (constexpr variables, `get_global`, the callstack local, the -O0 build) or #1302 became one general line each, or went where the rule explains itself; the cases stay listed below under the old wording. Logic that the plan moves from a command into the library is tested there.
 - 2026-12-11: the plan is a starting point: the test writer writes, places, merges, splits, adds or drops cases as the change needs, and lists each such choice and any test file outside the plan's Files under Deviations; an existing test or kernel input is extended, not repurposed; `run typecheck` before committing; existing tests that should fail without the fix go under `## Without the fix`; new unit-test modules without the device context run as device-free. The word limit went from 2100 to 2200 for these.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-10: device tests get their red check from the hardware run after the implementation, which undoes the fix and keeps the tests and kernels; no `HARDWARE:` line; tests that pass without the change by design are listed under Guards.
