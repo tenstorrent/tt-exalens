@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 import concurrent.futures
+import copy
 import dataclasses
 import datetime
 import difflib
@@ -369,10 +370,41 @@ def checkout_dir(case_id: str) -> Path:
     return CHECKOUTS / case_id
 
 
-def load_status(case_id: str) -> Status:
-    status: Status = json.loads((case_dir(case_id) / "status.json").read_text())
+LOADED: dict[int, tuple[Status, Status]] = {}
+"""Each status a command loaded, with a copy of the file as the command last read or wrote it."""
+MISSING: Any = object()
+
+
+def read_status(path: Path) -> Status:
+    status: Status = json.loads(path.read_text())
     for name in ROUNDS:
         status["rounds"].setdefault(name, 0)
+    return status
+
+
+def merge_status(base: Any, mine: Any, theirs: Any, path: tuple[str, ...] = ()) -> Any:
+    """This command's changes (base to mine) applied to the status as it is on disk now (theirs). A value the command
+    left alone keeps whatever another command wrote meanwhile. Where both changed a value: dictionaries merge key by
+    key, a round counter keeps the higher count, and anything else takes this command's value."""
+    if mine == base:
+        return theirs
+    if theirs == base:
+        return mine
+    if isinstance(base, dict) and isinstance(mine, dict) and isinstance(theirs, dict):
+        merged: dict[str, Any] = {}
+        for key in [*theirs, *(key for key in mine if key not in theirs)]:
+            value = merge_status(base.get(key, MISSING), mine.get(key, MISSING), theirs.get(key, MISSING), (*path, key))
+            if value is not MISSING:
+                merged[key] = value
+        return merged
+    if path[:1] == ("rounds",) and isinstance(mine, int) and isinstance(theirs, int):
+        return max(mine, theirs)
+    return mine
+
+
+def load_status(case_id: str) -> Status:
+    status = read_status(case_dir(case_id) / "status.json")
+    LOADED[id(status)] = (status, copy.deepcopy(status))
     misplaced = status.get("triage")
     if isinstance(misplaced, dict) and "targets" in misplaced and "verdict" not in misplaced:
         # 2026-12-09: a tt-metal triage run was recorded under the issue triage's key; move it, restore the verdict
@@ -386,10 +418,22 @@ def load_status(case_id: str) -> Status:
 
 
 def save_status(status: Status) -> None:
+    """Write what this command changed since it loaded the status. Commands such as hw-test and triage run for many
+    minutes while the orchestrator advances the case and starts roles: writing their whole copy back would undo that.
+    Why: a tt-metal triage run that ended after an advance put the case back into the state before it, and reset the
+    count of final outside reviews, so their cap never stopped the run."""
     path = CASES / status["id"] / "status.json"
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(status, indent=2) + "\n")
-    temporary.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / ".status.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loaded = LOADED.get(id(status))
+        merged = status
+        if loaded and loaded[0] is status and path.is_file():
+            merged = merge_status(loaded[1], status, read_status(path))
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(merged, indent=2) + "\n")
+        temporary.replace(path)
+    LOADED[id(status)] = (status, copy.deepcopy(status))
 
 
 def log_event(case_id: str, **fields: Any) -> None:
