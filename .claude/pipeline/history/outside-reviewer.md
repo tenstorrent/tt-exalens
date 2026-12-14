@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: by the developer: a test every CI board skips is fine when the issue's problem exists only on hardware CI lacks, as the planner and the test writer allow. The introduction and the note on findings being addressed once are shorter, to stay within the word limit.
 - 2026-12-14: by the developer: item 3 asks of each case what wrong implementation would pass the other cases but fail it; a case without an answer that protects the same contract as another is a finding asking to remove it, and a finding that asks for a case names the wrong implementation it catches. When judging redundancy, only tests that exercise the same behaviour on the affected board, core or build count, so a case is not dropped for one that skips there. To stay within the word limit, the introduction and the sentence on loading the skill are shorter.
 - 2026-12-14: design findings go to the planner in auto mode; it reviews the finished diff again when the branch changed after the review.
 - 2026-12-10: by the developer: the verdict is yes only with no must-address or respond-or-justify finding; a hardware-safety finding in a test is Hardware safety, not Tests.
@@ -15,3 +16,4 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "the verdict is the first line the developer reads, and a yes over open findings gets them skipped": developer's call after `.issue-pipeline/external-reviews/20261210-codex-vs-outside.md` (PR #1351: yes with two valid test findings)
 - "a test that hangs a board fails every test that runs on it after": `.issue-pipeline/external-reviews/20261210-codex-vs-outside.md` (PR #1352: NOC reads of trisc2 private memory rated respond-or-justify)
 - "Fewer tests is the goal: for each case ...": the developer's decision of 2026-12-14; the nine branches at Gate B that day had 2.3 times the test lines of the earlier pipeline's drafts for the same eight issues (677 against 298).
+- "unless the issue's problem exists only on hardware CI lacks": the developer's decision of 2026-12-14, from a review of the role files; no case had hit the conflict yet.

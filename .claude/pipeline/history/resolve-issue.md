@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: by the developer: the skill no longer says commands get no unit tests: when the change touches what stays in a command, what it passes to the library or what it prints, one test runs it through the runner in `test/app/test_umd_ttexalens.py`; logic still goes into the library and is tested there.
 - 2026-12-14: by the developer: the blind guard for replays is gone; git's network commands stay refused for every role.
 - 2026-12-14: by the developer: tt-metal's triage tests no longer run in a case: no `triage` after `hw-test`, no `**Triage:**` line, and `advance report_ready` does not ask for them. Why: tt-metal pins the tt-exalens version its triage uses, so a check before that pin moves is enough; in 33 runs across 17 cases they never failed because of a change, and each case spent 6 to 20 minutes of both boards on them.
 - 2026-12-14: long commands such as `hw-test` save only what they changed in status.json, merged with what changed meanwhile. Why: in #1266 a run that ended after an advance put the case back into its earlier state and reset the count of final outside reviews.
@@ -37,3 +38,4 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "When `gates` says every failure is in a test file ...": 20261210-get-constant-returns-true-3 (two rounds on type errors in test files)
 - "`log <case> <role> return` checks the files ...": replays/batch-20261211-aca-drafts.md (a planner returned done after the guard refused its design.md; two investigators returned their answer as text when Write failed)
 - "The plan is a starting point, so \"the plan says otherwise\" does not answer ...": the developer's decision of 2026-12-11
+- "CLI commands ... one test runs the command through the runner": the developer's decision of 2026-12-14; 20261211-perf-counters-unnamed-ids (the outside reviewer's "the `--counter` fix has no test" in three reviews, declined each time under the ban) and 20261214-coverage-dump-dram-cores (the per-core `cov` output tested only through the naming helper, flagged twice and declined).
