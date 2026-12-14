@@ -630,7 +630,7 @@ class BabyRiscDebug(RiscDebug):
         self.assert_debug_hardware()
         assert self.debug_hardware is not None, "Debug hardware is not initialized"
         if not self.is_in_reset():
-            with self.debug_hardware.ensure_halted():
+            with self.ensure_halted():
                 yield
         else:
             start_address = self.baby_risc_info.get_code_start_address(self.register_store)
@@ -645,7 +645,7 @@ class BabyRiscDebug(RiscDebug):
                 self.set_reset_signal(False)
 
                 # Ensure it is halted and yield
-                with self.debug_hardware.ensure_halted():
+                with self.ensure_halted():
                     yield
 
                 # Take core back to reset
