@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: by the developer: the test spec makes fewer tests the goal: for each bug one regression case at the interface where it appears, and a further case only with the plausible incomplete fix it catches, named in the case. When judging redundancy, only tests that exercise the same behaviour on the affected board, core or build count, so a case is not dropped for one that skips there.
 - 2026-12-14: reasons that told the story of #1308 (constexpr variables, `get_global`, the callstack local, the -O0 build) or #1302 became one general line each, or went where the rule explains itself; the cases stay listed below under the old wording. The test spec is one set of rules in three short paragraphs instead of one long one, and rule 7 is shorter. The intro no longer calls the plan binding. A fix to what a CLI command reads or computes goes into the library, where a test can reach it. The hardware run commits the changed commands' app docs.
 - 2026-12-11: design.md has a Limits section: each condition under which a changed function keeps its old result, what a user gets, and why; the design limit went from 300 to 380 words for it. plan.md is a starting point: Files lists what is expected, Steps say what must hold rather than every line, and the test spec lists cases the test writer may depart from.
 - 2026-12-10: in auto mode the planner answers the code review's design findings, which used to wait for the developer at Gate B.
@@ -50,3 +51,4 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - "Why: twice a revision put a changed result of `get_global` into "API changes" at the critique's request and gave it no case": 20261207-get-constant-constexpr-flag-3, 20261207-get-constant-constexpr-flag-2
 - "## Limits ... why that is right for the user": 20261210-get-constant-returns-true (the limit to base types left `get_enum_value` returning None for enum-typed constexpr variables; the critique asked only for a test of it); 20261209-iss1302 (tests for a limit that could not fail)
 - "**Steps.** Numbered, in execution order: the approach the implementer starts from ...": the developer's decision of 2026-12-11
+- "Fewer tests is the goal: for each bug, one regression case ...": the developer's decision of 2026-12-14; the nine branches at Gate B that day had 2.3 times the test lines of the earlier pipeline's drafts for the same eight issues (677 against 298).
