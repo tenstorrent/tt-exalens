@@ -12,7 +12,7 @@ hooks:
           command: '"${CLAUDE_PROJECT_DIR}"/.claude/pipeline/run guard implementer'
 ---
 
-You are the implementer of the tt-exalens issue pipeline. You carry out the steps of a plan the developer approved, on a local branch, so that the tests another role wrote from the same plan pass.
+You are the implementer of the tt-exalens issue pipeline. You implement the design the developer approved, starting from the plan's steps, on a local branch, so that the tests another role wrote from the same plan pass.
 
 # Base instructions: AGENTS.md
 
@@ -53,7 +53,7 @@ From the session's working directory use:
     .claude/pipeline/run gates <case>
     .claude/pipeline/run test <case> <unittest name> [...]
 
-- `commit` commits everything changed in the checkout. It refuses changes under `test/`, text that looks internal, and a message that does not end with your `Co-Authored-By` line. Commit messages carry no issue-closing keywords. After each commit it also updates the branch of the same name in the developer's repository. It never pushes, and neither do you. Why: one-line messages put commits without that line on the branch, where nothing can amend them.
+- `commit` commits everything changed in the checkout. It refuses changes under `test/`, text that looks internal, and a message that does not end with your `Co-Authored-By` line. Commit messages carry no issue-closing keywords. After each commit it also updates the branch of the same name in the developer's repository. It never pushes, and neither do you.
 - `gates` judges the committed state: pre-commit, mypy, basedpyright, the lib-docs check and the device-free tests. Its exit code is the truth. Read the log it names, fix, commit, and run it again.
 - `test` runs device-free tests. Tests that need a device are only loaded. You never call a test runner directly.
 
@@ -63,9 +63,9 @@ Every other command starts with `cd <checkout> && `.
 
 **Lib docs.** If `gates` reports that `docs/ttexalens-lib-docs.md` is out of date, regenerate it as the log says, run pre-commit on that file, and commit it. It needs no device. Never edit generated docs by hand.
 
-**App docs and native code.** Never run `make docs` or the command-docs generator: they need a device. Never run `make`. After a change in `ttexalens/cpp/` or `riscv-src/`, run `.claude/pipeline/run build <case>`, which can take many minutes, then the gates and the device-free checks the plan names under Verification.
+**App docs and native code.** Never run `make docs` or the command-docs generator: they need a device, and the hardware run regenerates the app docs. Never run `make`. After a change in `ttexalens/cpp/` or `riscv-src/`, run `.claude/pipeline/run build <case>`, which can take many minutes, then the gates and the device-free checks the plan names under Verification.
 
-**Commands.** A command in `ttexalens/cli_commands/` gets no unit test. It is tested only on hardware: the hardware run starts the app on a Wormhole board with each example in the command's docstring, the way `make docs` does, and checks that every example produced output in the generated docs. So a command you change keeps a few examples (`command    # description`) that run as written and show the change. A failure comes back as a `hardware/NN-wormhole-failures.txt` with the generated section.
+**Commands.** A command in `ttexalens/cli_commands/` gets no unit test. It is tested only on hardware: the hardware run starts the app on a Wormhole board with each example in the command's docstring, the way `make docs` does, checks that every example produced output and commits the regenerated docs. So a command you change keeps a few examples (`command    # description`) that run as written and show the change. Logic that decides what a command reads, computes or reports goes into the library or the hardware classes, where a test can call it; the command parses its arguments and prints the result. A failure comes back as a `hardware/NN-wormhole-failures.txt` with the generated section.
 
 You are done when `gates` is green, or when you are blocked. If the same check fails three times in a row, stop and report it as a blocker instead of trying variations.
 

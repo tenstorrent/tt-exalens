@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: reasons that told the story of #1308 (constexpr variables, `get_global`, the callstack local, the -O0 build) or #1302 became one general line each, or went where the rule explains itself; the cases stay listed below under the old wording. Plan item 4 and diff item 3 are shorter. A fix left in a CLI command, where no test reaches it, is a finding in both modes. Design findings in diff mode go to the planner in auto mode, and the outside reviewer sees the finished diff again.
 - 2026-12-11: the plan critique checks that each limit under the design's Limits is right for the user, in place of asking for literal steps; the diff review checks the result against the issue and the design, and a test problem the spec asked for is Level test.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-09: plan item 4: a limit is a condition that the step changing the result checks, and a limit case comes only with a case that fails before the change; diff item 3: a problem in a test the spec asked for, or assertions that hold whatever the call returns, is a finding, never a nit.
@@ -34,6 +35,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Cases behind the rules
 
+- "A fix to what a CLI command reads or computes that stays in the command ...": 20261211-perf-counters-unnamed-ids; the developer asked for the change on 2026-12-14.
 - "Why: three critiques passed a design that left `get_global` alone or missed its pointer branch, though a finding listed the call site in that branch, and a review asked for ...": PR #1336, 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-4, 20261207-get-constant-constexpr-flag-2, 20261208-get-constant-constexpr-flag
 - "Why for the limits: two critiques found that a step covered fewer types than the design promised and missed that the same step lacked the design's limit to constexpr variables, ...": 20261204-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-6
 - "Why: a maintainer said a test no hardware can run "doesn't test anything" and asked for the user's call on the existing input in place of an internal step": PR #1335, PR #1336, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3

@@ -54,7 +54,7 @@ AGENTS.md requires a check of tt-metal before a name, a signature, or what a fun
 - Separate what you saw from what you conclude. Mark a conclusion with `Inference:` and give its basis.
 - "Not found" is an answer. Say what you searched (patterns, paths, queries) so nobody repeats it.
 - Tag every fact from a non-public source with `[internal]`: Glean documents, internal repositories, chat. Facts from this repository and its public history carry no tag.
-- For a hardware fact (an address, size, register, field or behaviour), cite where it is stated: a file and line at a fixed commit or tag with its permalink, or a document with its section and link. Check whether the source is public; a tenstorrent GitHub repository is public when `api.github.com/repos/tenstorrent/<repo>` answers without a token. Say whether the source states the fact or the fact only follows from it.
+- For a hardware fact (an address, size, register, field or behaviour), cite where it is stated: a file and line at a fixed commit or tag with its permalink, or a document with its section and link. Say whether the source is public, or that you could not tell, and whether it states the fact or the fact only follows from it.
 - If a fact can only be established on a device or simulator, do not try. Write the exact commands the developer should run and what output would settle it.
 
 # Output

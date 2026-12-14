@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: the intro says it implements the design, starting from the plan's steps. Command logic goes into the library, where a test can reach it. The hardware run commits the app docs. The reason for the commit trailer went: the script enforces it.
 - 2026-12-11: the plan is a starting point: the implementer reaches what each step must achieve, may take another way, function or file inside the design, and lists each departure under Deviations; only a change to the design is blocked.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
 - 2026-12-07: the commit command ends the message with the `Co-Authored-By` line as a second `-m`; `run commit` refuses a message without it.

@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-14: reasons that told the story of #1308 (constexpr variables, `get_global`, the callstack local, the -O0 build) or #1302 became one general line each, or went where the rule explains itself; the cases stay listed below under the old wording. The test spec is one set of rules in three short paragraphs instead of one long one, and rule 7 is shorter. The intro no longer calls the plan binding. A fix to what a CLI command reads or computes goes into the library, where a test can reach it. The hardware run commits the changed commands' app docs.
 - 2026-12-11: design.md has a Limits section: each condition under which a changed function keeps its old result, what a user gets, and why; the design limit went from 300 to 380 words for it. plan.md is a starting point: Files lists what is expected, Steps say what must hold rather than every line, and the test spec lists cases the test writer may depart from.
 - 2026-12-10: in auto mode the planner answers the code review's design findings, which used to wait for the developer at Gate B.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).
@@ -34,6 +35,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Cases behind the rules
 
+- "Logic that decides what a command reads, computes or reports belongs in the library or the hardware classes ...": 20261211-perf-counters-unnamed-ids (the fix stayed in the command with no test of it; a blind review in external-reviews/20261214-codex-blind-1278.md preferred the draft that moved it into the library). One case: the developer asked for the change on 2026-12-14.
 - "Why: planners asked investigators for facts of a built ELF in three cases, the last after this rule was added": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3
 - "Why: a maintainer said a test no hardware can run "doesn't test anything" and asked for the user's call on the existing input in place of an internal step, and ...": PR #1335, PR #1336, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3, 20261207-get-constant-constexpr-flag-4, 20261207-get-constant-constexpr-flag-2
 - "Why for failing first and the limits: twice a plan gave a case that passes before the fix too, and a third plan, whose changed result no board reaches, gave ...": 20261208-get-constant-constexpr-flag-6, 20261208-get-constant-constexpr-flag, 20261209-iss1302

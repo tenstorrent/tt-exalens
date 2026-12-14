@@ -71,7 +71,7 @@ A missing result block alone is not a failure. If the role's output file is writ
 ## Carrying questions
 
 1. Only after the asking role has returned `needs-facts` and you have logged that return: for the triager run `.claude/pipeline/run count <case> triage`, for the planner `count <case> investigation`. For the reviewer allow one round per review.
-2. For each question run `.claude/pipeline/run spawn <case> investigator --for triager|planner|reviewer --slug <topic>` and start an investigator with the printed prompt followed by the question, word for word. Start them in parallel. Send each question whole to one investigator, as the role wrote it; never split it. Why: split questions came back partial, each part pointing to the others for the rest. Send no question that only a built file or a run can answer: no investigator reads built files or runs code. When you continue the asker, name each question you did not send. Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file.
+2. For each question run `.claude/pipeline/run spawn <case> investigator --for triager|planner|reviewer --slug <topic>` and start an investigator with the printed prompt followed by the question, word for word. Start them in parallel. Send each question whole to one investigator, as the role wrote it; never split it. Why: split questions came back partial, each part pointing to the others for the rest. Send no question that only a built file or a run can answer: no investigator reads built files or runs code. When you continue the asker, name each question you did not send.
 3. When all have finished, continue the role that asked.
 
 ## Stages
@@ -80,7 +80,7 @@ A missing result block alone is not a failure. If the role's output file is writ
 
 1. `.claude/pipeline/run advance <case> planning`
 2. Start the planner. Carry its questions until it returns `done`.
-3. Critique, once: start the reviewer with `--mode plan`. If the review has must-address or respond-or-justify findings, continue the planner once: it fixes each one or says under the plan's Decisions why not. Do not loop: whatever is still open is shown at the gate. Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, and a copied test.
+3. Critique, once: start the reviewer with `--mode plan`. If the review has must-address or respond-or-justify findings, continue the planner once: it fixes each one or says under the plan's Decisions why not. Do not loop: whatever is still open is shown at the gate. Why: in auto mode nobody reads Gate A, so a finding the planner does not answer reaches nobody.
 4. `.claude/pipeline/run advance <case> plan_review`. If it refuses because a document is too long or incomplete, continue the planner with the refusal, then try again. Then Gate A.
 
 ### Gate A: the design is approved
@@ -121,7 +121,7 @@ The order is fixed: implementation, one review, the comments addressed once, the
 
    **Final review.** When the branch changed after the review, start the outside reviewer again in state implementing: it reviews the finished diff, and its findings are routed as above. The script requires it before `advance report_ready`, also after a hardware fix, up to `caps.final_review` times. Why: changes made after the only review reached the developer unreviewed.
 
-   The plan is a starting point, so "the plan says otherwise" does not answer a test or code finding: its role fixes it. A finding it declines because the design says otherwise goes on once as Level design. Why: a finding that the critique and the outside reviewer both raised was closed as "the plan's choice" without the planner seeing it.
+   The plan is a starting point, so "the plan says otherwise" does not answer a test or code finding: its role fixes it. A finding it declines because the design says otherwise goes on once as Level design. Why: findings closed as the plan's choice never reached the planner.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
 5. **tt-metal's triage tests.** When `hw-test` says the branch changes code tt-metal uses, run `.claude/pipeline/run triage <case>` in the background after it passes, and wait for it (see "tt-metal's triage tests"). Failing triage tests go back to the implementer as in step 4, then `hw-test` and `triage` again.
 6. Go to stage 4. Do not start the reviewer again: `advance <case> reviewing` refuses a second round.
@@ -134,7 +134,7 @@ You are the only one who runs tests on hardware, and only through `.claude/pipel
 
 - It lists the developer's reservations with `ird list`, and takes one Wormhole and one Blackhole board. When the change touches Quasar, it also takes the tensix reservation this session runs on, with the emulator, or the simulator if the emulator cannot run. `.claude/pipeline/run hw-list` shows what it would take.
 - It sends the committed branch to each machine, builds it there, and runs the tests named in the plan (default: the device test modules the branch changes) with NOC0 and NOC1. It does not use a board that some process holds. After a hung test it resets the board with `tt-smi -r`, but only when nothing holds it.
-- CLI commands have no unit tests. For each command the branch changes, the Wormhole run starts the app with every example in the command's docstring, as `make docs` does, and checks that each produced output in the generated docs.
+- CLI commands have no unit tests. For each command the branch changes, the Wormhole run starts the app with every example in the command's docstring, as `make docs` does, and checks that each produced output. When all did, it commits the commands' regenerated sections of `docs/ttexalens-app-docs.md`; the checks of the code before that commit still hold.
 - A target that has no reservation is noted in the `**Hardware:**` line and skipped. That is never a stop, in either mode.
 - It never reserves, extends or releases a machine, and nobody restarts a host except the developer.
 - Before that, on Wormhole and Blackhole, it runs the new and changed test methods with NOC0 on a temporary commit with the fix undone: the files outside `test/` and `riscv-src/` as they were at the base. A board that already has that result for the same tests and kernels skips it.
@@ -257,7 +257,7 @@ Both documents are for people, so they are short. `advance report_ready` and `pr
     The checks that ran and their results.
     **Hardware:** the line hw-test printed.
     **Without the fix:** the line hw-test printed, when it printed one.
-    **Not verified:** everything that did not run, such as a target that could not be tested or app docs regeneration.
+    **Not verified:** everything that did not run, such as a target that could not be tested, or app docs that hw-test did not commit.
 
     ## Review
     The last outside review's "Would approve" line. Then each finding of both reviews in one line: fixed, not changed and why, or, in guided mode only, still open.
