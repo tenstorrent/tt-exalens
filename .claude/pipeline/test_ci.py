@@ -71,7 +71,7 @@ class CiWatchTest(unittest.TestCase):
         patchers += [
             mock.patch.dict(pipeline.CONFIG, {"pr": {"repo": "owner/repo", "api": "https://api.example"}}),
             mock.patch.dict(os.environ, {"GH_TOKEN": "token"}),
-            mock.patch.object(pipeline.time, "sleep"),
+            mock.patch("time.sleep"),
             mock.patch.object(pipeline, "github_call", side_effect=self.answer),
             mock.patch.object(pipeline, "github_text", side_effect=lambda url, token: self.log),
         ]

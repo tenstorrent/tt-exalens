@@ -4088,7 +4088,8 @@ def ci_runs(api: str, repo: str, sha: str, token: str) -> list[dict[str, Any]]:
 def wait_for_ci(api: str, repo: str, sha: str, token: str) -> tuple[list[dict[str, Any]], str]:
     """The pull request's workflow runs once all of them have completed, or why there are none. The runs must be the
     same in two polls in a row, because a workflow can start after another one has ended."""
-    settings, started, seen = ci_settings(), time.time(), None
+    settings, started = ci_settings(), time.time()
+    seen: list[str] | None = None
     while True:
         try:
             runs, problem = ci_runs(api, repo, sha, token), ""
