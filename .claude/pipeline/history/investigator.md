@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-15: by the developer: tt-exalens pull requests, and issues but the case's own, are closed to every tool: the guard refuses a Glean read_document of one, and a PostToolUse hook withholds Glean search results that link one. The rule moved from the WebFetch item to its own line. Why: in #1298 an investigator quoted the draft pull request for the same issue from a Glean search snippet.
 - 2026-12-15: by the developer: the web tool refuses tt-exalens pull requests and every tt-exalens issue but the case's own. Why: runs on issues with an earlier draft pull request are compared blind against that draft, and a role that reads the draft makes the comparison worthless.
 - 2026-12-14: by the developer: public pages of Tenstorrent's GitHub repositories through WebFetch, limited by the guard. Why: the ISA documentation and other public sources outside the checkout and the tt-metal copy were out of reach.
 - 2026-12-14: no check through api.github.com, which an investigator cannot reach: it says whether a source is public, or that it could not tell.

@@ -1576,7 +1576,8 @@ def cmd_mode(args: argparse.Namespace) -> None:
         print(
             "auto mode: nobody is asked and nothing waits. The script takes a gate when its checks pass (approve ... "
             "--by auto), every refusal names what to do instead, and the session's Stop hook keeps the run going "
-            "until the case is closed with the code on its branch. Nothing is pushed."
+            "until the case is closed. At the end it pushes the branch and opens a draft pull request (open-pr); nothing "
+            "else leaves the machine."
             + (
                 f"\nthe developer takes these gates in auto mode too: {', '.join(waiting)}. The run stops there and "
                 "waits, as in guided mode, and asks nothing before"
@@ -1619,7 +1620,7 @@ def cmd_approve(args: argparse.Namespace) -> None:
     if args.gate == "issue":
         problems, _ = issue_problems(args.case)
         problems += leak_problems(args.case, "issue")
-        if args.by == "auto" and not existing(case, "review/*-issue.md"):
+        if args.by == "auto" and not written(case, "review/*-issue.md"):
             problems.append("auto mode: the cold read has not run (spawn reviewer --mode issue)")
         if schema(status) >= 3 and status.get("source") and not status.get("triage"):
             problems.append(f"an existing issue is triaged first: {RUN} advance {args.case} triage")
@@ -1637,7 +1638,7 @@ def cmd_approve(args: argparse.Namespace) -> None:
                     notes.append(f"branch: {status['branch']}")
     elif args.gate == "plan":
         problems = planning_problems(args.case)
-        if args.by == "auto" and not existing(case, "review/*-plan.md"):
+        if args.by == "auto" and not written(case, "review/*-plan.md"):
             problems.append("auto mode: the critique has not run (spawn reviewer --mode plan)")
         if problems:
             die("the design cannot be approved yet:\n- " + "\n- ".join(problems))
@@ -4633,6 +4634,12 @@ def existing(case: Path, *patterns: str) -> list[str]:
     return [str(path) for pattern in patterns for path in sorted(case.glob(pattern)) if path.is_file()]
 
 
+def written(case: Path, *patterns: str) -> list[str]:
+    """The files that exist and are not empty: spawn creates a role's output file empty, so an interrupted role leaves
+    one behind."""
+    return [path for path in existing(case, *patterns) if Path(path).stat().st_size]
+
+
 def findings_index(case: Path) -> list[str]:
     """Write findings/INDEX.md, one entry per findings file, so that a role opens only the ones it needs."""
     files = [path for path in sorted((case / "findings").glob("[0-9]*.md")) if path.stat().st_size]
@@ -6085,13 +6092,71 @@ def guard_web(role: str, url: str, issue: str = "") -> str | None:
     owner = parts.path.lstrip("/").split("/", 1)[0].lower()
     if f"{parts.scheme}://{parts.netloc.lower()}/{owner}/" not in WEB_PREFIXES or parts.query:
         return f"the web tool reads only addresses under {' and '.join(WEB_PREFIXES)}, without a query string"
+    return closed_page(url, issue)
+
+
+def closed_page(url: str, issue: str = "") -> str | None:
+    """Why the investigator may not read a tt-exalens pull request, or an issue other than the case's own, through any
+    tool, or None. Why: an earlier attempt at the same issue, such as a draft pull request, would be copied."""
+    parts = urllib.parse.urlsplit(url)
     path = [part.lower() for part in parts.path.strip("/").split("/")]
-    if parts.netloc.lower() == "github.com" and path[:2] == ["tenstorrent", "tt-exalens"] and len(path) > 2:
-        if path[2] in ("pull", "pulls"):
+    if parts.netloc.lower() in ("github.com", "www.github.com") and path[:2] == ["tenstorrent", "tt-exalens"]:
+        if len(path) > 2 and path[2] in ("pull", "pulls"):
             return "tt-exalens pull requests are closed to the investigator"
-        if path[2] == "issues" and (len(path) < 4 or not issue or path[3] != issue):
+        if len(path) > 2 and path[2] == "issues" and (len(path) < 4 or not issue or path[3] != issue):
             return f"of the tt-exalens issues the investigator reads only the case's own, #{issue or '?'}"
     return None
+
+
+GITHUB_LINK = re.compile(
+    r"https?://(?:www\.)?github\.com/tenstorrent/tt-exalens/(?:pulls?|issues)\b[^\s)\]\"'<>,]*", re.I
+)
+GLEAN_RESULT_SPLITS = ("\n---\n", "\n  - datasource:")
+
+
+def glean_withheld(text: str, issue: str) -> tuple[str, int]:
+    """Glean's answer without the results that link a closed page (see closed_page), and how many were dropped. Results
+    are the blocks between the separators Glean uses; if a closed link sits outside them, the whole answer is dropped."""
+    if not any(closed_page(link, issue) for link in GITHUB_LINK.findall(text)):
+        return text, 0
+    separator = next((mark for mark in GLEAN_RESULT_SPLITS if mark in text), "")
+    blocks = text.split(separator) if separator else [text]
+    kept = [block for block in blocks if not any(closed_page(link, issue) for link in GITHUB_LINK.findall(block))]
+    if not kept or not separator:
+        return "", len(blocks)
+    return separator.join(kept), len(blocks) - len(kept)
+
+
+def glean_output(event: dict[str, Any], issue: str) -> dict[str, Any] | None:
+    """The hook answer that replaces a Glean result holding closed pages, or None to pass it on unchanged."""
+    response = event.get("tool_response")
+    blocks = response.get("content") if isinstance(response, dict) else response
+    if isinstance(blocks, str):
+        blocks = [{"type": "text", "text": blocks}]
+    if not isinstance(blocks, list):
+        return None
+    dropped, out = 0, []
+    for block in blocks:
+        if isinstance(block, dict) and block.get("type") == "text":
+            text, count = glean_withheld(str(block.get("text") or ""), issue)
+            dropped += count
+            if text:
+                out.append({"type": "text", "text": text})
+        else:
+            out.append(block)
+    if not dropped:
+        return None
+    out.append(
+        {
+            "type": "text",
+            "text": f"The issue pipeline withheld {dropped} result(s): {closed_page(GITHUB_PR, '')}, "
+            f"and of its issues only the case's own, #{issue or '?'}, is open to you.",
+        }
+    )
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": out}}
+
+
+GITHUB_PR = "https://github.com/tenstorrent/tt-exalens/pull/1"
 
 
 def guard_bash(role: str, command: str, own: str = "") -> str | None:
@@ -6172,6 +6237,16 @@ def cmd_guard(args: argparse.Namespace) -> None:
         return
     tool, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
     own = ""
+    if event.get("hook_event_name") == "PostToolUse":
+        if args.role == "investigator" and "glean" in tool.lower():
+            transcript = agent_transcript(event)
+            case = str((budget_record(str(event.get("agent_id") or "")) or {}).get("case") or "")
+            case = case or (transcript_case(transcript) if transcript else "")
+            issue = issue_number(load_status(case)) if case and (CASES / case / "status.json").is_file() else ""
+            answer = glean_output(event, issue)
+            if answer:
+                print(json.dumps(answer))
+        return
     if args.role == "orchestrator":
         reason = guard_orchestrator(event)
     else:
@@ -6194,6 +6269,10 @@ def cmd_guard(args: argparse.Namespace) -> None:
         reason = foreign_case(args.role, own, Path(target or REPO)) or guard_read(args.role, Path(target or REPO))
         reason = reason or guard_outside(args.role, Path(target or REPO))
         reason = reason or (read_reason(tool_input) if tool == "Read" else None)
+    elif "glean" in tool.lower() and tool.endswith("read_document"):
+        issue = issue_number(load_status(own)) if own and (CASES / own / "status.json").is_file() else ""
+        urls = tool_input.get("urls") or [tool_input.get("url") or ""]
+        reason = next((why for url in urls if (why := closed_page(str(url), issue))), None)
     elif tool == "WebFetch":
         issue = issue_number(load_status(own)) if own and (CASES / own / "status.json").is_file() else ""
         reason = guard_web(args.role, str(tool_input.get("url") or ""), issue)

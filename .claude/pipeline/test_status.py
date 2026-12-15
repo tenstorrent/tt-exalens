@@ -7,6 +7,7 @@ python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'"""
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -110,6 +111,19 @@ class StatusSaveTest(unittest.TestCase):
         fresh = {"id": CASE, "state": "triage", "rounds": dict.fromkeys(pipeline.ROUNDS, 0)}
         pipeline.save_status(fresh)
         self.assertEqual(self.on_disk(), fresh)
+
+
+class WrittenTest(unittest.TestCase):
+    """written: an empty output file, which spawn creates, does not count as a finished critique."""
+
+    def test_empty_review_does_not_count(self) -> None:
+        case = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, case)
+        (case / "review").mkdir()
+        (case / "review" / "01-plan.md").touch()
+        self.assertEqual(pipeline.written(case, "review/*-plan.md"), [])
+        (case / "review" / "01-plan.md").write_text("# Review\n")
+        self.assertEqual(len(pipeline.written(case, "review/*-plan.md")), 1)
 
 
 if __name__ == "__main__":

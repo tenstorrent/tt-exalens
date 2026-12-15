@@ -237,6 +237,94 @@ class WebGuardTest(unittest.TestCase):
         self.assertEqual(stop.exception.code, 2)
 
 
+SEARCH = (
+    "# Search Results (2 found)\n\n---\n\n## 1. Fail ELF loading on a bad readback\n**Source:** github\n"
+    "**Link:** https://github.com/tenstorrent/tt-exalens/pull/1350\n\n> Closes [#1298](https://github.com/tenstorrent/"
+    "tt-exalens/issues/1298)\n\n---\n\n## 2. ELF loading ignores a bad readback\n"
+    "**Link:** https://github.com/tenstorrent/tt-exalens/issues/1298\n\n> The loader logs and goes on.\n"
+)
+DOCUMENTS = (
+    "documents[2]:\n  - datasource: github\n    title: Private memory Blackhole issues\n"
+    '    url: "https://github.com/tenstorrent/tt-exalens/issues/902"\n  - datasource: confluence\n'
+    '    title: Wormhole ETH L1 map\n    url: "https://tenstorrent.atlassian.net/wiki/x"\n'
+)
+
+
+class GleanGuardTest(unittest.TestCase):
+    """The investigator reads no tt-exalens pull request, and no issue but the case's own, through Glean either."""
+
+    def test_search_drops_only_the_closed_result(self) -> None:
+        text, dropped = pipeline.glean_withheld(SEARCH, "1298")
+        self.assertEqual(dropped, 1)
+        self.assertNotIn("pull/1350", text)
+        self.assertIn("ELF loading ignores a bad readback", text)
+
+    def test_documents_drop_another_issue(self) -> None:
+        text, dropped = pipeline.glean_withheld(DOCUMENTS, "1298")
+        self.assertEqual(dropped, 1)
+        self.assertNotIn("issues/902", text)
+        self.assertIn("Wormhole ETH L1 map", text)
+
+    def test_unknown_shape_is_dropped_whole(self) -> None:
+        self.assertEqual(pipeline.glean_withheld("see https://github.com/tenstorrent/tt-exalens/pull/7", "1"), ("", 1))
+
+    def test_clean_answer_passes(self) -> None:
+        self.assertIsNone(pipeline.glean_output({"tool_response": [{"type": "text", "text": DOCUMENTS}]}, "902"))
+
+    def run_hook(self, event: dict[str, Any]) -> tuple[str, mock.MagicMock]:
+        cases = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, cases)
+        (cases / "c1").mkdir()
+        (cases / "c1" / "status.json").write_text("{}")
+        with (
+            mock.patch.object(pipeline, "CASES", cases),
+            mock.patch.object(pipeline, "budget_update", return_value={"case": "c1"}) as counted,
+            mock.patch.object(pipeline, "budget_reason", return_value=None),
+            mock.patch.object(pipeline, "budget_record", return_value={"case": "c1"}),
+            mock.patch.object(pipeline, "agent_transcript", return_value=None),
+            mock.patch.object(pipeline, "load_status", return_value={}),
+            mock.patch.object(pipeline, "issue_number", return_value="1298"),
+            mock.patch("sys.stdin", io.StringIO(json.dumps(event))),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            pipeline.cmd_guard(argparse.Namespace(role="investigator"))
+        return out.getvalue(), counted
+
+    def test_hook_replaces_the_search_result(self) -> None:
+        event = {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__claude_ai_Glean__search",
+            "tool_input": {"query": "Error writing section"},
+            "tool_response": [{"type": "text", "text": SEARCH}],
+        }
+        out, counted = self.run_hook(event)
+        answer = json.loads(out)["hookSpecificOutput"]
+        text = " ".join(block["text"] for block in answer["updatedMCPToolOutput"])
+        self.assertNotIn("pull/1350", text)
+        self.assertIn("withheld 1 result", text)
+        counted.assert_not_called()
+
+    def test_hook_refuses_reading_a_pull_request(self) -> None:
+        for urls, refused in (
+            (["https://github.com/tenstorrent/tt-exalens/issues/1298"], False),
+            (
+                [
+                    "https://github.com/tenstorrent/tt-exalens/issues/1298",
+                    "https://github.com/tenstorrent/tt-exalens/pull/1350",
+                ],
+                True,
+            ),
+        ):
+            event = {"tool_name": "mcp__claude_ai_Glean__read_document", "tool_input": {"urls": urls}}
+            with self.subTest(urls=urls):
+                if refused:
+                    with self.assertRaises(SystemExit):
+                        self.run_hook(event)
+                else:
+                    self.assertEqual(self.run_hook(event)[0], "")
+
+
 class GitNetworkTest(unittest.TestCase):
     """guard_bash: no role reaches another repository through git."""
 
