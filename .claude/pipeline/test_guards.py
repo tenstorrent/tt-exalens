@@ -124,7 +124,9 @@ class WebGuardTest(unittest.TestCase):
         "https://github.com/tenstorrent/tt-isa-documentation/blob/main/WormholeB0/TensixTile/README.md",
         "https://raw.githubusercontent.com/tenstorrent/tt-metal/0123abc/tt_metal/api/README.md",
         "https://github.com/Tenstorrent/tt-umd",
-        "https://github.com/tenstorrent/tt-exalens/pull/1#discussion_r1",
+        "https://github.com/tenstorrent/tt-metal/pull/1#discussion_r1",
+        "https://github.com/tenstorrent/tt-exalens/blob/main/README.md",
+        "https://github.com/tenstorrent/tt-exalens/issues/42",
         "https://github.com/tenstorrent",
     ]
     refused = [
@@ -140,15 +142,26 @@ class WebGuardTest(unittest.TestCase):
         "",
     ]
 
+    other_attempts = [
+        "https://github.com/tenstorrent/tt-exalens/pull/1341",
+        "https://github.com/Tenstorrent/TT-Exalens/pull/1341/files",
+        "https://github.com/tenstorrent/tt-exalens/pulls",
+        "https://github.com/tenstorrent/tt-exalens/issues/43",
+        "https://github.com/tenstorrent/tt-exalens/issues",
+    ]
+
     def test_allowed(self) -> None:
         for url in self.allowed:
             with self.subTest(url=url):
-                self.assertIsNone(pipeline.guard_web("investigator", url))
+                self.assertIsNone(pipeline.guard_web("investigator", url, "42"))
 
     def test_refused(self) -> None:
-        for url in self.refused:
+        for url in self.refused + self.other_attempts:
             with self.subTest(url=url):
-                self.assertIsNotNone(pipeline.guard_web("investigator", url))
+                self.assertIsNotNone(pipeline.guard_web("investigator", url, "42"))
+
+    def test_own_issue_needs_a_case(self) -> None:
+        self.assertIsNotNone(pipeline.guard_web("investigator", "https://github.com/tenstorrent/tt-exalens/issues/42"))
 
     def test_only_the_investigator(self) -> None:
         for role in ("planner", "reviewer", "test-writer", "implementer", "triager"):

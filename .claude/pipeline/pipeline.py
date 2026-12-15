@@ -5934,15 +5934,22 @@ def git_subcommand(rest: list[str]) -> str:
     return rest[0] if rest else ""
 
 
-def guard_web(role: str, url: str) -> str | None:
+def guard_web(role: str, url: str, issue: str = "") -> str | None:
     """The investigator reads public pages of Tenstorrent's GitHub repositories, and nothing else on the web. An
-    address takes no query string, so no text of the case leaves in it."""
+    address takes no query string, so no text of the case leaves in it. Of tt-exalens it reads no pull request and no
+    issue but the case's own, so a run cannot copy another attempt at the same issue."""
     if role != "investigator":
         return "only the investigator reads the web"
     parts = urllib.parse.urlsplit(url)
     owner = parts.path.lstrip("/").split("/", 1)[0].lower()
     if f"{parts.scheme}://{parts.netloc.lower()}/{owner}/" not in WEB_PREFIXES or parts.query:
         return f"the web tool reads only addresses under {' and '.join(WEB_PREFIXES)}, without a query string"
+    path = [part.lower() for part in parts.path.strip("/").split("/")]
+    if parts.netloc.lower() == "github.com" and path[:2] == ["tenstorrent", "tt-exalens"] and len(path) > 2:
+        if path[2] in ("pull", "pulls"):
+            return "tt-exalens pull requests are closed to the investigator"
+        if path[2] == "issues" and (len(path) < 4 or not issue or path[3] != issue):
+            return f"of the tt-exalens issues the investigator reads only the case's own, #{issue or '?'}"
     return None
 
 
@@ -6046,7 +6053,8 @@ def cmd_guard(args: argparse.Namespace) -> None:
         reason = reason or guard_outside(args.role, Path(target or REPO))
         reason = reason or (read_reason(tool_input) if tool == "Read" else None)
     elif tool == "WebFetch":
-        reason = guard_web(args.role, str(tool_input.get("url") or ""))
+        issue = issue_number(load_status(own)) if own and (CASES / own / "status.json").is_file() else ""
+        reason = guard_web(args.role, str(tool_input.get("url") or ""), issue)
         if not reason:
             decision = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
             print(json.dumps({"hookSpecificOutput": decision | {"permissionDecisionReason": "Tenstorrent's GitHub"}}))
