@@ -203,7 +203,7 @@ AUTO_CAP = {
     "failures for the report.",
     "hw_runs": "Auto mode: no more hardware runs in this iteration. Go on with the results of the last run: the next "
     "advance records what they miss.",
-    "final_review": "The finished diff had its final reviews. Go on with the next advance, and name in the report's "
+    "final_review": "The branch had its final reviews. Go on with the next advance, and name in the report's "
     "Review section the changes made after the last one.",
     "red": "The test writer had its round for tests that pass without the fix. Go on with advance report_ready: the "
     "report's Without the fix line names them.",
@@ -531,10 +531,9 @@ def running_auto_cases(session: str) -> list[Status]:
     return [status for status in auto_cases(session) if gate_in(status["state"]) not in kept_gates(status)]
 
 
-def closing_step(status: Status) -> str:
-    """What is left once a case is closed: the draft pull request of a built case, its CI in auto mode, then papa."""
-    if status["state"] != "closed" or schema(status) < 2:
-        return ""
+def pull_request_step(status: Status) -> str:
+    """What a closed case does before papa: the draft pull request of a built case, then in auto mode its CI and the
+    iteration that a CI failure starts."""
     case_id, pr = status["id"], status.get("pr") or {}
     failed = bool(pr.get("push_error")) and pr.get("push_error_head") == pr.get("head")
     if status.get("verdict") == "full" and pr.get("pushed") != pr.get("head") and not failed:
@@ -548,12 +547,60 @@ def closing_step(status: Status) -> str:
             f"{RUN} advance {case_id} planning: CI failed in tests the branch changed, and the planner reads "
             f"{ci.get('report')}. Then stage 1 of /resolve-issue, as /fix-ci describes"
         )
-    if papa.get("iteration") != status["iteration"]:
-        if papa_cut_pending(papa):
-            message = Path(papa["proposals"]) / "cut-words.md"
-            return f"continue papa with the message in {message}, then {RUN} papa-apply {case_id}"
-        return f"{RUN} papa {case_id}, start papa with the prompt it prints, then {RUN} papa-apply {case_id}"
     return ""
+
+
+def papa_due(status: Status) -> bool:
+    """A closed case that waits for papa: its pull request and CI are done, and no papa run has covered it."""
+    papa = status.get("papa") or {}
+    return (
+        status["state"] == "closed"
+        and schema(status) >= 2
+        and not pull_request_step(status)
+        and papa.get("iteration") != status["iteration"]
+        and not papa_cut_pending(papa)
+    )
+
+
+def papa_batch(status: Status) -> list[str]:
+    """The cases that one papa run covers. In auto mode that is every case of the session that waits for papa, once
+    no other auto case of the session is on its way: papa runs once for the batch, after its last case. Empty while
+    one still is."""
+    session = status.get("session")
+    if not auto(status) or not session:
+        return [status["id"]]
+    batch = [status["id"]]
+    for case_id in case_ids():
+        other = load_status(case_id) if case_id != status["id"] else None
+        if not other or other.get("session") != session or not auto(other):
+            continue
+        if other["state"] not in ("closed", "abandoned", "rejected"):
+            return []
+        if other["state"] == "closed" and schema(other) >= 2 and pull_request_step(other):
+            return []
+        if papa_due(other):
+            batch.append(case_id)
+    return batch
+
+
+def closing_step(status: Status) -> str:
+    """What is left once a case is closed: the draft pull request of a built case, its CI in auto mode, then papa."""
+    if status["state"] != "closed" or schema(status) < 2:
+        return ""
+    case_id = status["id"]
+    step = pull_request_step(status)
+    if step:
+        return step
+    papa = status.get("papa") or {}
+    if papa.get("iteration") == status["iteration"]:
+        return ""
+    if papa_cut_pending(papa):
+        message = Path(papa["proposals"]) / "cut-words.md"
+        return f"continue papa with the message in {message}, then {RUN} papa-apply {case_id}"
+    batch = papa_batch(status)
+    if not batch:
+        return ""
+    return f"{RUN} papa {' '.join(batch)}, start papa with the prompt it prints, then {RUN} papa-apply {case_id}"
 
 
 def next_step(status: Status) -> str:
@@ -562,6 +609,8 @@ def next_step(status: Status) -> str:
         return f"{RUN} advance {status['id']} {status.get('blocked_from')}, then go on"
     if closing_step(status):
         return closing_step(status)
+    if papa_due(status):
+        return "nothing for this case now: papa runs once for the session's batch, after its last case closes"
     if auto(status) and gate_in(state) not in kept_gates(status):
         return AUTO_NEXT.get(state) or NEXT.get(state, "")
     return NEXT.get(state, "")
@@ -1871,7 +1920,7 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 die(
                     f"the change at {final[:9]} has not had its final outside review, so changes made after the review "
                     f"would reach the developer unreviewed: {RUN} spawn {case_id} outside-reviewer, which reviews the "
-                    "finished diff. Route its findings as in stage 3 (test: the test writer; code: the implementer; "
+                    "changes since the last outside review. Route its findings as in stage 3 (test: the test writer; code: the implementer; "
                     "design: the developer, or the planner in auto mode), then gates, scope-check, hw-test, pr "
                     "and this advance again"
                 )
@@ -4535,8 +4584,10 @@ def cmd_scope_check(args: argparse.Namespace) -> None:
     print("scope-check: ok")
 
 
-def write_diff(case_id: str) -> Path:
-    case, checkout, base = case_dir(case_id), checkout_dir(case_id), load_status(case_id)["base_sha"]
+def write_diff(case_id: str, since: str = "") -> Path:
+    """The branch's diff for a reviewer, from the base commit or, for a final review, from the commit `since`."""
+    case, checkout = case_dir(case_id), checkout_dir(case_id)
+    base = since or load_status(case_id)["base_sha"]
     path = numbered(case / "review", "diff.patch")
     docs = branch_docs(load_status(case_id))
     scope = ["--", ".", f":(exclude){docs.rstrip('/')}"] if docs else []
@@ -4544,6 +4595,23 @@ def write_diff(case_id: str) -> Path:
     stat = git(checkout, "diff", "--stat", base, "HEAD", *scope)
     path.write_text(stat + "\n\n" + git(checkout, "diff", context, base, "HEAD", *scope) + "\n")
     return path
+
+
+def final_review_base(case_id: str) -> tuple[str, str]:
+    """For a final outside review: the commit the last finished outside review saw, and that review's file. The new
+    review reads only the changes since then. ('', '') when there is none, or when that commit is not an ancestor of
+    the branch's head or is the head itself: then it reads the whole diff."""
+    seen = ("", "")
+    for entry in case_events(case_id):
+        output = Path(str(entry.get("output") or ""))
+        if entry.get("event") == "spawn" and entry.get("role") == "outside-reviewer" and entry.get("head"):
+            if output.is_file() and output.stat().st_size > 0:
+                seen = (str(entry["head"]), str(output))
+    checkout = checkout_dir(case_id)
+    if not seen[0] or seen[0] == git(checkout, "rev-parse", "HEAD"):
+        return "", ""
+    ancestor = run_cmd(["git", "merge-base", "--is-ancestor", seen[0], "HEAD"], checkout, check=False)
+    return seen if ancestor.returncode == 0 else ("", "")
 
 
 def cmd_diff(args: argparse.Namespace) -> None:
@@ -4613,7 +4681,7 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
         final = state == "implementing" and status["rounds"]["review"] > 0
         if state != "reviewing" and not final:
             return (
-                "the outside reviewer works in state reviewing, and for the final review of the finished diff in "
+                "the outside reviewer works in state reviewing, and for the final review of the later changes in "
                 f"implementing after a review round; the case is in {state}"
             )
         if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
@@ -4887,7 +4955,15 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         target.touch()
         output = str(target)
         lines += [repository]
-        reads = [str(write_diff(args.case))] + existing(case, "issue.md")
+        since, last = final_review_base(args.case) if status["state"] == "implementing" and not args.after else ("", "")
+        reads = [str(write_diff(args.case, since))] + existing(case, "issue.md")
+        if since:
+            reads.append(last)
+            lines.append(
+                f"Final review: the patch holds only the changes since the last outside review, at {since[:9]}, which "
+                f"covered everything before them: {last}. Review these changes, and say whether they fix its findings. "
+                "Do not repeat its findings that they leave alone: the roles have answered those."
+            )
         meta["head"] = git(checkout_dir(args.case), "rev-parse", "HEAD")
         if status["state"] == "implementing" and not args.after:
             bump(status, "final_review")
@@ -5204,6 +5280,7 @@ def case_accounting(status: Status) -> dict[str, Any]:
     by_role: dict[str, float] = {}
     by_model: dict[str, float] = {}
     by_session: dict[str, float] = {}
+    orchestrator: dict[str, float] = {}
     unknown: set[str] = set()
 
     def add(role: str, session: str, requests: dict[str, tuple[str, dict[str, Any]]]) -> None:
@@ -5213,6 +5290,8 @@ def case_accounting(status: Status) -> dict[str, Any]:
             by_model[model] = by_model.get(model, 0.0) + usd
             by_role[role] = by_role.get(role, 0.0) + usd
             by_session[session] = by_session.get(session, 0.0) + usd
+            if role == "orchestrator":
+                orchestrator[model] = orchestrator.get(model, 0.0) + usd
 
     for session, times in spans.items():
         path = session_transcript(session)
@@ -5243,6 +5322,9 @@ def case_accounting(status: Status) -> dict[str, Any]:
         "cost_usd_estimated": round(estimated, 2) if ratios and all(ratios.values()) else None,
         "by_role": {role: round(usd, 2) for role, usd in sorted(by_role.items(), key=lambda item: -item[1])},
         "by_model": {model: round(usd, 2) for model, usd in sorted(by_model.items(), key=lambda item: -item[1])},
+        "orchestrator_models": {
+            model: round(usd, 2) for model, usd in sorted(orchestrator.items(), key=lambda item: -item[1])
+        },
         "unknown_models": sorted(unknown),
     }
 
@@ -5377,7 +5459,7 @@ def cmd_timeline(args: argparse.Namespace) -> None:
 def cmd_cost(args: argparse.Namespace) -> None:
     accounting = case_accounting(load_status(args.case))
     print(accounting_line(accounting))
-    for key in ("by_role", "by_model"):
+    for key in ("by_role", "by_model", "orchestrator_models"):
         if accounting.get(key):
             print(
                 f"  {key.replace('_', ' ')}: "
@@ -5574,6 +5656,29 @@ def written_text(tool: str, tool_input: dict[str, Any], path: Path) -> str:
         return ""
     old, new = str(tool_input.get("old_string") or ""), str(tool_input.get("new_string") or "")
     return current.replace(old, new) if tool_input.get("replace_all") else current.replace(old, new, 1)
+
+
+REWRITE_KEPT = 0.5  # a planner Write that keeps at least this share of the file's words is refused
+
+
+def rewrite_reason(role: str, tool: str, path: Path, text: str) -> str | None:
+    """The planner revises design.md and plan.md with Edit. A Write that keeps most of the file pays for every word
+    again at the planner's output price; a Write is for a new file, or a version that replaces most of it."""
+    located = case_of(path)
+    if role != "planner" or tool != "Write" or not located or located[0] != "case":
+        return None
+    if located[2].as_posix() not in ("design.md", "plan.md"):
+        return None
+    try:
+        old = path.read_text().split()
+    except OSError:
+        return None
+    if not old or difflib.SequenceMatcher(None, old, text.split()).ratio() < REWRITE_KEPT:
+        return None
+    return (
+        f"this Write keeps most of {path.name}. Change only the parts that differ, each with Edit, and keep the rest "
+        "word for word (rule 8). Write the whole file only when the new version replaces most of it."
+    )
 
 
 def size_reason(role: str, path: Path, text: str) -> str | None:
@@ -6042,8 +6147,9 @@ def cmd_guard(args: argparse.Namespace) -> None:
         reason = guard_bash(args.role, tool_input.get("command", ""), own)
     elif tool in ("Edit", "Write", "NotebookEdit"):
         path = Path(tool_input.get("file_path") or tool_input.get("notebook_path") or "/")
+        text = written_text(tool, tool_input, path)
         reason = foreign_case(args.role, own, path) or guard_write(args.role, path)
-        reason = reason or size_reason(args.role, path, written_text(tool, tool_input, path))
+        reason = reason or rewrite_reason(args.role, tool, path, text) or size_reason(args.role, path, text)
     elif tool in ("Read", "Grep", "Glob"):
         target = tool_input.get("file_path") or tool_input.get("path")
         pattern = str(tool_input.get("pattern") or "")

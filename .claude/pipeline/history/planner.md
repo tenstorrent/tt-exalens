@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-15: by the developer: rule 8 revises with Edit, and the guard refuses a Write that keeps at least half of design.md or plan.md. Why: planners wrote the two files in full 294 times in 29 runs, about 10 times each, which cost about $16 at the planner's output price; successive plan versions kept 60 to 100 percent of their words. The line saying nothing checks the draft before `advance plan_review` went, for the word limit.
 - 2026-12-14: by the developer: commands may have tests: when the change touches what stays in a command, what it passes to the library or what it prints, one test runs it through the runner in `test/app/test_umd_ttexalens.py`; logic still goes into the library and is tested there.
 - 2026-12-14: by the developer: the test spec makes fewer tests the goal: for each bug one regression case at the interface where it appears, and a further case only with the plausible incomplete fix it catches, named in the case. When judging redundancy, only tests that exercise the same behaviour on the affected board, core or build count, so a case is not dropped for one that skips there.
 - 2026-12-14: by the developer: the planner answers the Diagnosis sections of tests.md and impl-report.md in both modes, as it answers design findings.

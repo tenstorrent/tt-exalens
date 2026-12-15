@@ -16,13 +16,13 @@ Every role reads this file first. It overrides the role's own file, the task pro
 
 | Role | Runs as | Model | Writes |
 |---|---|---|---|
-| Orchestrator (`/resolve-issue`, `/fix-ci`, `/papa`) | the developer's session | the session's | `feedback/`, `report.md`, `pr-text.md`. Never code, tests, designs or plans. Runs `hw-test`, `open-pr` and `papa-apply` |
+| Orchestrator (`/resolve-issue`, `/fix-ci`, `/papa`) | the developer's session | `sonnet` on command turns | `feedback/`, `report.md`, `pr-text.md`. Never code, tests, designs or plans. Runs `hw-test`, `open-pr` and `papa-apply` |
 | Triager | subagent | `sonnet` | `triage.md` |
 | Investigator | subagent | `sonnet` | `findings/` |
 | Planner | subagent | `fable` | `design.md`, `plan.md` |
-| Reviewer | subagent | `sonnet` | `review/` |
+| Reviewer | subagent | `opus` | `review/` |
 | Test writer | subagent | `opus` | `test/` in the case checkout, `tests.md` |
 | Implementer | subagent | `opus` | the case checkout outside `test/`, `impl-report.md` |
-| Papa | subagent | the session's | `proposals/`, applied to the role files by `papa-apply` |
+| Papa | subagent | `opus` | `proposals/`, applied to the role files by `papa-apply` |
 
 The script itself writes `issue.md` (the issue as it was filed), `pr-description.md` and `decisions.md`.

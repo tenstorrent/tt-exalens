@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -218,6 +220,39 @@ class GitNetworkTest(unittest.TestCase):
 
     def test_investigator(self) -> None:
         self.assertIsNotNone(pipeline.guard_bash("investigator", f"git -C {pipeline.TT_METAL} fetch origin"))
+
+
+class PlannerRewriteTest(unittest.TestCase):
+    """The planner revises design.md and plan.md with Edit, not with a Write of the whole file."""
+
+    def setUp(self) -> None:
+        temporary = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temporary)
+        patcher = mock.patch.object(pipeline, "CASES", temporary / "cases")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.plan = temporary / "cases" / "20261215-case" / "plan.md"
+        self.plan.parent.mkdir(parents=True)
+        self.old = " ".join(f"word{index}" for index in range(400))
+
+    def reason(self, text: str, role: str = "planner", tool: str = "Write") -> str | None:
+        return pipeline.rewrite_reason(role, tool, self.plan, text)
+
+    def test_a_write_that_keeps_most_of_the_plan_is_refused(self) -> None:
+        self.plan.write_text(self.old)
+        self.assertIn("Edit", self.reason(self.old.replace("word7 ", "changed ") + " added") or "")
+
+    def test_a_new_file_or_a_new_version_may_be_written(self) -> None:
+        self.assertIsNone(self.reason(self.old))
+        self.plan.write_text("")
+        self.assertIsNone(self.reason(self.old))
+        self.plan.write_text(self.old)
+        self.assertIsNone(self.reason(" ".join(f"new{index}" for index in range(400))))
+
+    def test_only_the_planner_writes_are_checked(self) -> None:
+        self.plan.write_text(self.old)
+        self.assertIsNone(self.reason(self.old, tool="Edit"))
+        self.assertIsNone(self.reason(self.old, role="test-writer"))
 
 
 if __name__ == "__main__":

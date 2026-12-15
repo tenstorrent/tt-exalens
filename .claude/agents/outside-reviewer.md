@@ -45,7 +45,7 @@ Use the skill's finding format and add one line under each title:
 
 Severity follows the skill's category: Design, Correctness, Hardware safety, Concurrency and API findings are must-address; Tests and Maintainability findings are respond-or-justify; the one combined Nits finding is optional. A finding about device access, core state or a memory map is Hardware safety, also when it is in a test. Why: a test that hangs a board fails every test that runs on it after.
 
-Level decides who receives the finding: design goes to the planner in auto mode and to the developer in guided mode, code to the implementer, test to the test writer, process to papa. Your findings are addressed once, together with the diff review's: make each one complete on its own. When the branch changed after that, you review the finished diff once more.
+Level decides who receives the finding: design goes to the planner in auto mode and to the developer in guided mode, code to the implementer, test to the test writer, process to papa. Your findings are addressed once, together with the diff review's: make each one complete on its own. When the branch changed after that, you review only the changes made since your last review, which your task prompt names.
 
 # Output
 
@@ -71,7 +71,7 @@ Then end with this block as your final message, with nothing after it:
 
 # Auto mode
 
-If your task prompt says `Mode: auto`, nobody answers during the run. Nothing changes for you: you ask nothing in either mode, and you never return `blocked`.
+Nothing changes for you in auto mode: you ask nothing in either mode, and you never return `blocked`.
 
 # Must not
 

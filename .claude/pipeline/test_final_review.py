@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+# SPDX-License-Identifier: Apache-2.0
+"""Tests of the final outside review's diff. Run: python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pipeline  # noqa: E402
+
+CASE = "20261215-final-review"
+
+
+class FinalReviewDiffTest(unittest.TestCase):
+    """A final outside review reads only the changes made since the last finished outside review."""
+
+    def setUp(self) -> None:
+        temporary = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temporary)
+        home = temporary / "home"
+        for name, value in {"HOME": home, "CASES": home / "cases", "CHECKOUTS": home / "checkouts"}.items():
+            patcher = mock.patch.object(pipeline, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.case, self.checkout = home / "cases" / CASE, home / "checkouts" / CASE
+        (self.case / "review").mkdir(parents=True)
+        self.checkout.mkdir(parents=True)
+        subprocess.run(["git", "init", "--quiet", str(self.checkout)], check=True)
+        base = self.commit("base.py", "base")
+        self.reviewed = self.commit("reviewed.py", "reviewed")
+        self.commit("fixed.py", "fixed after the review")
+        status = {"schema": 3, "id": CASE, "state": "implementing", "iteration": 1, "rounds": {}, "base_sha": base}
+        (self.case / "status.json").write_text(json.dumps(status))
+        self.review = self.case / "review" / "01-outside.md"
+        self.review.write_text("# Review: outside\n\nWould approve: after changes.\n")
+        self.spawned(self.reviewed, self.review)
+
+    def commit(self, name: str, message: str) -> str:
+        (self.checkout / name).write_text(f"{message}\n")
+        subprocess.run(["git", "-C", str(self.checkout), "add", "-A"], check=True)
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "-C", str(self.checkout), *identity, "commit", "--quiet", "-m", message], check=True)
+        return pipeline.git(self.checkout, "rev-parse", "HEAD")
+
+    def spawned(self, head: str, output: Path) -> None:
+        event = {"time": "2026-12-15T10:00:00+00:00", "event": "spawn", "role": "outside-reviewer"}
+        with (self.case / "run.jsonl").open("a") as stream:
+            stream.write(json.dumps({**event, "head": head, "output": str(output)}) + "\n")
+
+    def test_the_patch_holds_only_the_changes_since_the_last_review(self) -> None:
+        since, last = pipeline.final_review_base(CASE)
+        self.assertEqual((since, last), (self.reviewed, str(self.review)))
+        patch = pipeline.write_diff(CASE, since).read_text()
+        self.assertIn("fixed.py", patch)
+        self.assertNotIn("reviewed.py", patch)
+        self.assertNotIn("base.py", patch)
+        self.assertIn("reviewed.py", pipeline.write_diff(CASE).read_text())
+
+    def test_an_unfinished_review_does_not_count(self) -> None:
+        unfinished = self.case / "review" / "02-outside.md"
+        unfinished.touch()
+        self.spawned(pipeline.git(self.checkout, "rev-parse", "HEAD"), unfinished)
+        self.assertEqual(pipeline.final_review_base(CASE), (self.reviewed, str(self.review)))
+
+    def test_a_review_of_the_head_or_of_another_history_gives_the_whole_diff(self) -> None:
+        head = pipeline.git(self.checkout, "rev-parse", "HEAD")
+        self.spawned(head, self.review)
+        self.assertEqual(pipeline.final_review_base(CASE), ("", ""))
+        self.spawned("0" * 40, self.review)
+        self.assertEqual(pipeline.final_review_base(CASE), ("", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

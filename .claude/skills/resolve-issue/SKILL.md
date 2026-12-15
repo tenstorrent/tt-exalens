@@ -3,6 +3,7 @@ name: resolve-issue
 description: Orchestrator of the tt-exalens issue pipeline. Takes a GitHub issue as it was filed, or an issue file, through triage, investigation, design, tests, implementation, one review round and a test run on the developer's reserved hardware, and ends with a draft pull request and papa's updates to the role files. Guided mode stops at each gate for the developer; auto mode runs until the pull request is open.
 argument-hint: "[GitHub issue link | issue file | case id | --resume case id] [--auto] [branch name]"
 disable-model-invocation: true
+model: sonnet
 allowed-tools:
   - Bash(.claude/pipeline/run *)
 ---
@@ -104,7 +105,7 @@ After the approval: with the verdict `plan-only`, go to stage 4 and write the sh
 
 ### 3. Implement, review once, address the comments
 
-The order is fixed: implementation, one review, the comments addressed once, then a final outside review of the finished diff. There is no second full review unless the developer asks for one.
+The order is fixed: implementation, one review, the comments addressed once, then a final outside review of the changes made after it. There is no second full review unless the developer asks for one.
 
 1. **Implementation.** Start the implementer. Then run `.claude/pipeline/run build <case>` in the background and wait for it: after a change in `ttexalens/cpp/` or `riscv-src/` it rebuilds the checkout. Then run `.claude/pipeline/run gates <case>` and `.claude/pipeline/run scope-check <case>`. If either fails, run `.claude/pipeline/run count <case> fixes` and start the implementer again: it reads the gates log. When `gates` says every failure is in a test file, follow its `next:` line instead: the test writer fixes them. Put a scope-check failure into a feedback file first. In auto mode, once `count` reports the cap, go on to the next `advance`: the script records what still fails for the report.
 2. **Review.** `.claude/pipeline/run advance <case> reviewing`, then start the reviewer with `--mode diff` and, at the same time, the outside reviewer (`.claude/pipeline/run spawn <case> outside-reviewer`), which sees only the issue and the diff and asks nothing. Carry the reviewer's questions once. Leaving the review round needs both reviews.
@@ -119,7 +120,7 @@ The order is fixed: implementation, one review, the comments addressed once, the
 
    With both test and code findings, the test writer goes first. The roles answer each finding in `tests.md` or `impl-report.md`: fixed, or not changed and why.
 
-   **Final review.** When the branch changed after the review, start the outside reviewer again in state implementing: it reviews the finished diff, and its findings are routed as above. The script requires it before `advance report_ready`, also after a hardware fix, up to `caps.final_review` times. Why: changes made after the only review reached the developer unreviewed.
+   **Final review.** When the branch changed after the review, start the outside reviewer again in state implementing: it reviews the changes made since its last review, and its findings are routed as above. The script requires it before `advance report_ready`, also after a hardware fix, up to `caps.final_review` times. Why: changes made after the only review reached the developer unreviewed.
 
    The plan is a starting point, so "the plan says otherwise" does not answer a test or code finding: its role fixes it. A finding it declines because the design says otherwise goes on once as Level design. Why: findings closed as the plan's choice never reached the planner.
 4. **Hardware.** Run `.claude/pipeline/run hw-test <case>` in the background and wait for it (see "Hardware runs"). If tests fail or time out on hardware: `count <case> fixes`, start the implementer (its prompt lists the failure excerpts), gates and scope-check as in step 1, then `hw-test` again. In auto mode, once `count` reports the cap, go on: the next `advance` records what still fails.
@@ -187,7 +188,7 @@ In auto mode, then run `.claude/pipeline/run ci <case>` in the background and wa
 
 ### 6. Role updates
 
-Run `.claude/pipeline/run papa <case>`, start papa with exactly the prompt it prints, and wait for it. Then run `.claude/pipeline/run papa-apply <case>`. It applies papa's patches to the role files under `.claude/agents/` and `.claude/skills/` and their history files without asking anyone, unless a patch takes a role file over its word limit, and leaves every other patch, such as one for `AGENTS.md`, in the proposals directory for the developer. If it sends patches back to papa, continue papa once as it says, then run `papa-apply` again.
+Run the `papa` command that `next:` names, start papa with exactly the prompt it prints, and wait for it. In auto mode one papa run covers every case of the session, after the last one closes; until then a closed case waits. Then run `.claude/pipeline/run papa-apply <case>`. It applies papa's patches to the role files under `.claude/agents/` and `.claude/skills/` and their history files without asking anyone, unless a patch takes a role file over its word limit, and leaves every other patch, such as one for `AGENTS.md`, in the proposals directory for the developer. If it sends patches back to papa, continue papa once as it says, then run `papa-apply` again.
 
 Then tell the developer:
 

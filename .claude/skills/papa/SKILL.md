@@ -3,6 +3,7 @@ name: papa
 description: Issue pipeline. Asks the papa role for changes to the agent files from closed cases, and applies those for the role files with run papa-apply.
 argument-hint: "[case id ...] [--final <case id>=<git ref>]"
 disable-model-invocation: true
+model: sonnet
 allowed-tools:
   - Bash(.claude/pipeline/run *)
 hooks:

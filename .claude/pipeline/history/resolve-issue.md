@@ -4,6 +4,9 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-15: by the developer: the final outside review reviews the changes made since the last outside review.
+- 2026-12-15: by the developer: in auto mode one papa run covers every case of the session, after the last one closes; stage 6 runs the `papa` command that `next:` names. Why: a papa run costs about $4.40, and cases run as a batch closed around the same time anyway.
+- 2026-12-15: the three pipeline commands request Sonnet for orchestration.
 - 2026-12-14: by the developer: the skill no longer says commands get no unit tests: when the change touches what stays in a command, what it passes to the library or what it prints, one test runs it through the runner in `test/app/test_umd_ttexalens.py`; logic still goes into the library and is tested there.
 - 2026-12-14: by the developer: the blind guard for replays is gone; git's network commands stay refused for every role.
 - 2026-12-14: by the developer: tt-metal's triage tests no longer run in a case: no `triage` after `hw-test`, no `**Triage:**` line, and `advance report_ready` does not ask for them. Why: tt-metal pins the tt-exalens version its triage uses, so a check before that pin moves is enough; in 33 runs across 17 cases they never failed because of a change, and each case spent 6 to 20 minutes of both boards on them.

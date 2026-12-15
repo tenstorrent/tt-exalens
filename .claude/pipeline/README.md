@@ -46,7 +46,7 @@ The pull request always has the same structure: `Closes #<issue>`; Decisions, ea
 
 ## Review
 
-There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer, the implementer or the planner. The round has two reviews: the reviewer checks the diff against the design and the plan, and the outside reviewer sees only the issue and the diff, as a maintainer does, so a premise the plan got wrong does not pass both (`outside_review` in `config.json` turns it off). When the roles changed the branch after the review, the outside reviewer reviews the finished diff once more before the report (`caps.final_review`), so no change reaches you unreviewed. The report lists each finding as fixed, not changed and why, or still open. In auto mode nothing stays open: a design finding goes back to the planner, which changes the design or records a decision, then the test writer and the implementer follow; an optional test or code finding goes to its role. The script refuses the report until the planner has answered. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
+There is one review round per iteration: implementation, review, then the comments are addressed once by the test writer, the implementer or the planner. The round has two reviews: the reviewer checks the diff against the design and the plan, and the outside reviewer sees only the issue and the diff, as a maintainer does, so a premise the plan got wrong does not pass both (`outside_review` in `config.json` turns it off). When the roles changed the branch after the review, the outside reviewer reviews the changes made since its last review, with that review beside them, before the report (`caps.final_review`), so no change reaches you unreviewed. The report lists each finding as fixed, not changed and why, or still open. In auto mode nothing stays open: a design finding goes back to the planner, which changes the design or records a decision, then the test writer and the implementer follow; an optional test or code finding goes to its role. The script refuses the report until the planner has answered. For another round, say "review again" at Gate B. The orchestrator never starts one on its own (`caps.review` in `config.json`).
 
 **When the diagnosis is wrong.** The test writer or the implementer may find that the code or a test run contradicts the cause or behaviour the design builds on. They write the evidence under "Diagnosis" in `tests.md` or `impl-report.md`. The script then refuses `advance implementing`, `advance reviewing` and `advance report_ready` until the case has been back to the planner, which changes the design or records why it holds; Gate A follows, and the test writer and the implementer go on from the new design. That is cheaper than a design finding on a finished patch. Each finding goes to the planner once. After the design's last revision (`caps.plan_revisions`), auto mode lists it as an accepted failure and guided mode names it for you.
 
@@ -100,7 +100,7 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 
 | Role | File you edit | Runs as | Model | Tools |
 |---|---|---|---|---|
-| Orchestrator | `.claude/skills/resolve-issue/SKILL.md` | your session | your session's | all of your session's tools |
+| Orchestrator | the three pipeline skills in `.claude/skills/` | your session | `sonnet` on command turns | all of your session's tools |
 | Triager | `.claude/agents/triager.md` | subagent | `sonnet` | read, write `triage.md` |
 | Investigator | `.claude/agents/investigator.md` | subagent | `sonnet` | read, search, read-only git, Tenstorrent's public GitHub pages, Glean |
 | Planner | `.claude/agents/planner.md` | subagent | `fable` | read, write `design.md` and `plan.md` |
@@ -108,9 +108,9 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 | Outside reviewer | `.claude/agents/outside-reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read the issue, the diff and the code, write its review |
 | Test writer | `.claude/agents/test-writer.md` | subagent | `opus` | read, search, edit `test/`, run checks |
 | Implementer | `.claude/agents/implementer.md`, on top of `AGENTS.md` | subagent | `opus` | read, search, edit outside `test/`, run checks |
-| Papa | `.claude/agents/papa.md` | subagent | your session's | read, search, write proposals; `papa-apply` applies them |
+| Papa | `.claude/agents/papa.md` | subagent | `opus` | read, search, write proposals; `papa-apply` applies them |
 
-Rules shared by all roles are in `CONSTITUTION.md` in this directory. To change how a role behaves, edit its file rather than its output. At the end of every case papa writes such edits from what you corrected and from the questions the roles had to answer themselves, and `papa-apply` applies those for the role files under `.claude/agents/` and `.claude/skills/` without asking you. A patch for `AGENTS.md` or anything else waits for you in `.issue-pipeline/proposals/`.
+Rules shared by all roles are in `CONSTITUTION.md` in this directory. To change how a role behaves, edit its file rather than its output. At the end of every case papa writes such edits from what you corrected and from the questions the roles had to answer themselves (in auto mode, one papa run covers all the cases a session drives, after the last of them closes), and `papa-apply` applies those for the role files under `.claude/agents/` and `.claude/skills/` without asking you. A patch for `AGENTS.md` or anything else waits for you in `.issue-pipeline/proposals/`.
 
 Each role file's changelog and the cases behind its rules are in `history/` in this directory, one file per role and one for the `resolve-issue` skill. Papa reads and extends them; the roles never read them, so they cost no tokens in a run. Each role file has a word limit (`word_limits` in `config.json`). `papa-apply` does not apply a patch that takes a file over it, so a new rule in a full file has to replace or merge an old one: it sends such a patch back to papa once, with the number of words to cut, and leaves it for you if it is still over.
 
@@ -125,7 +125,7 @@ Each role file's changelog and the cases behind its rules are in `history/` in t
 ## Models
 
 - **Subagents:** the `model:` line at the top of each file in `.claude/agents/`. Use an alias (`sonnet`, `opus`, `haiku`, `fable`), a full model id, or `inherit` for the model of your session. An `effort:` line works the same way.
-- **Orchestrator:** it is your chat session, so it runs on its model. Pick it with `/model` before you start.
+- The orchestrator runs in your chat session. Invoking `/resolve-issue`, `/fix-ci` or `/papa` requests Sonnet for that turn. For a case that spans several turns, start with `claude --model sonnet` or select `/model sonnet` in the session. `run cost <case>` shows which models the orchestrator's turns actually used.
 - The file decides. The orchestrator cannot start a role on another model: a start that passes a model is refused. To try another model, change the file.
 
 `run.jsonl` in each case records the model and the version of the role file for every agent start, and `status` shows the model each agent actually ran on.
@@ -184,9 +184,9 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `ci` | auto mode, after `open-pr`: waits for the pull request's first CI run; a failing test in a module the branch changed starts another iteration, other failures are only listed |
 | `papa-apply` | applies papa's patches to the role files and their history files; a patch that takes a file over its word limit goes back to papa once, then to you; leaves every other patch for you |
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
-| `cost`, `ledger` | time and dollars of a case so far; of every resolved issue |
+| `cost`, `ledger` | time and dollars of a case so far, with the models the orchestrator ran on; of every resolved issue |
 | `timeline` | a case's events in UTC with its pauses (`--gap` minutes with no agent, build or hardware run going on), and its active time |
-| `guard` | a hook in each agent file, and for the orchestrator in `.claude/settings.json`: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
+| `guard` | a hook in each agent file, and for the orchestrator in `.claude/settings.json`: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, the planner revises `design.md` and `plan.md` with Edit rather than writing most of a file again, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
 | `guard-stop` | a Stop hook in `.claude/settings.json`: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
 | `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
 

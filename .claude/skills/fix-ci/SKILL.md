@@ -3,6 +3,7 @@ name: fix-ci
 description: Issue pipeline. Starts another round on a case after the developer pushed its branch and CI failed, using a CI log the developer saved to a file.
 argument-hint: "<case id> <file with the CI log>"
 disable-model-invocation: true
+model: sonnet
 allowed-tools:
   - Bash(.claude/pipeline/run *)
 ---

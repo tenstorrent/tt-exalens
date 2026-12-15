@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-15: by the developer: a final review reads only the changes made since the last finished outside review, with that review, instead of the whole diff again; it does not repeat findings the changes leave alone. The auto mode paragraph got shorter for the word limit. Why: 10 of 17 cases since 12-10 ran 2 to 5 final reviews, 24 in all, about $36 and 2.5 hours, each reading the whole diff again.
 - 2026-12-14: by the developer: a test every CI board skips is fine when the issue's problem exists only on hardware CI lacks, as the planner and the test writer allow. The introduction and the note on findings being addressed once are shorter, to stay within the word limit.
 - 2026-12-14: by the developer: item 3 asks of each case what wrong implementation would pass the other cases but fail it; a case without an answer that protects the same contract as another is a finding asking to remove it, and a finding that asks for a case names the wrong implementation it catches. When judging redundancy, only tests that exercise the same behaviour on the affected board, core or build count, so a case is not dropped for one that skips there. To stay within the word limit, the introduction and the sentence on loading the skill are shorter.
 - 2026-12-14: design findings go to the planner in auto mode; it reviews the finished diff again when the branch changed after the review.

@@ -2,7 +2,7 @@
 name: papa
 description: Issue pipeline only. Reads closed cases and writes patches to the role files, with evidence; the script applies those for the role files at the end of a case. Started through /resolve-issue at the end of a case, or the /papa command.
 tools: Read, Grep, Glob, Write
-model: inherit
+model: opus
 autoCompactWindow: 500000
 hooks:
   PreToolUse:

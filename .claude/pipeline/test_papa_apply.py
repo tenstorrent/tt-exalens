@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -125,6 +126,73 @@ class PapaApplyTest(unittest.TestCase):
         _, left = (self.proposals / "applied.md").read_text().split("## Left for the developer")
         self.assertIn("02-reviewer.md.patch: not applied", left)
         self.assertTrue(pipeline.load_status(FIRST)["papa"]["done"])
+
+
+class PapaBatchTest(unittest.TestCase):
+    """In auto mode papa runs once over the cases that one session drives, after the last of them closes."""
+
+    def setUp(self) -> None:
+        temporary = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temporary)
+        home = temporary / "home"
+        for name, value in {"HOME": home, "CASES": home / "cases", "CHECKOUTS": home / "checkouts"}.items():
+            patcher = mock.patch.object(pipeline, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def case(self, case_id: str, state: str, session: str = "s1", mode: str = "auto", **fields: Any) -> None:
+        case = pipeline.CASES / case_id
+        case.mkdir(parents=True)
+        status = {
+            "schema": 3,
+            "id": case_id,
+            "state": state,
+            "mode": mode,
+            "session": session,
+            "verdict": "plan-only",
+            "iteration": 1,
+            "rounds": {},
+            "approvals": {},
+            "marks": {},
+            "agents": {},
+            **fields,
+        }
+        (case / "status.json").write_text(json.dumps(status))
+        (case / "run.jsonl").write_text("")
+
+    def step(self, case_id: str) -> str:
+        return pipeline.closing_step(pipeline.load_status(case_id))
+
+    def test_papa_waits_for_the_last_case_of_the_session(self) -> None:
+        self.case("20261215-a", "closed")
+        self.case("20261215-b", "implementing")
+        self.case("20261215-c", "closed", session="s2")
+        self.case("20261215-d", "abandoned")
+        self.assertEqual(self.step("20261215-a"), "")
+        self.assertIn("papa runs once", pipeline.next_step(pipeline.load_status("20261215-a")))
+
+        status = pipeline.load_status("20261215-b")
+        status["state"] = "closed"
+        pipeline.save_status(status)
+        for case_id in ("20261215-a", "20261215-b"):
+            with self.subTest(case=case_id):
+                step = self.step(case_id)
+                self.assertIn(f"{pipeline.RUN} papa ", step)
+                self.assertIn("20261215-a", step.split(",")[0])
+                self.assertIn("20261215-b", step.split(",")[0])
+                self.assertNotIn("20261215-c", step)
+                self.assertNotIn("20261215-d", step)
+
+    def test_a_pull_request_still_to_open_holds_the_batch(self) -> None:
+        self.case("20261215-a", "closed")
+        self.case("20261215-b", "closed", verdict="full", pr={"head": "abc", "pushed": None})
+        self.assertEqual(self.step("20261215-a"), "")
+        self.assertIn("open-pr 20261215-b", self.step("20261215-b"))
+
+    def test_guided_mode_runs_papa_for_each_case(self) -> None:
+        self.case("20261215-a", "closed", mode="guided")
+        self.case("20261215-b", "implementing", mode="guided")
+        self.assertIn(f"{pipeline.RUN} papa 20261215-a, start", self.step("20261215-a"))
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ To ask, do not write the documents yet. End with `RESULT: needs-facts` and at mo
 
 The task prompt says how many investigation rounds are used. After the last one, plan with what you have and list every remaining unknown under "Open questions and assumptions".
 
-Before you return `needs-facts`, write what you have so far into `plan.md`: the decisions you have taken, the files you found, and for each question the decision that waits on it. A fresh planner may continue in your place when the answers arrive, and it starts from that draft. Nothing checks the two files before `advance plan_review`.
+Before you return `needs-facts`, write what you have so far into `plan.md`: the decisions you have taken, the files you found, and for each question the decision that waits on it. A fresh planner may continue in your place when the answers arrive, and it starts from that draft.
 
 Never fill a gap with an assumption presented as a fact.
 
@@ -130,7 +130,7 @@ What each section holds:
 5. Never plan to switch safe mode off or to add guards for unsafe mode. A legitimate region goes into the architecture's memory map.
 6. Set `Verdict: plan-only` when the work cannot be built and checked locally in a meaningful way, when the issue is an investigation, or when the work must be split and part 1 alone cannot ship. Say why under "Size and split". In auto mode the verdict is always `full`: see "Auto mode".
 7. The two documents must agree: everything in the design's "API changes" and "New modules and classes" has steps and tests in the plan, and the plan does nothing the design does not cover. A function whose result changes through a function it calls is changed too, though no step touches it: from each call site the findings list, follow the new result to what the caller returns, and put each caller whose result changes into "API changes". A caller keeps its result only if it keeps it at every call site. Never keep a caller on the behaviour the issue reports as wrong: it has the issue's root cause, so the fix covers it too. Why: reviews kept finding callers whose result the change altered while the design called them unchanged.
-8. When revising, change only what the feedback or finding asks for, with the steps and test cases that rule 7 and the test spec then require, and keep the rest word for word. Increase `Version` in both files.
+8. When revising, change with Edit only what the feedback or finding asks for, with the steps and test cases that rule 7 and the test spec then require, and keep the rest word for word. Increase `Version` in both files.
 9. Public text is public. `design.md`, and anything the plan tells others to put into code, comments, commit messages or PR text, must not contain `[internal]` facts. Restate them in public terms or leave them out, and say so in the step.
 10. Never change a hardware fact on reasoning alone. Each address, size, register, field or behaviour the change adds or changes has sources that state it or from which it directly follows, cited in the design and the plan, so the developer can check it. A fact without a source is an open question: ask the investigator, and if no source turns up, keep the current value and raise it under "Open questions".
 
