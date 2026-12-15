@@ -1802,8 +1802,15 @@ def user_name() -> str:
     return os.environ.get("USER") or getpass.getuser()
 
 
+def ird_container() -> re.Match[str] | None:
+    """This host as an ird development container, which ird names <machine>-special-<user>-for-reservation-<job>."""
+    return re.fullmatch(r"(.+)-special-.+-for-reservation-\d+", socket.gethostname().split(".")[0])
+
+
 def local_host() -> str:
-    return os.environ.get("ISSUE_PIPELINE_HOSTNAME") or socket.gethostname().split(".")[0]
+    """This host's name as 'ird list' gives it: in an ird container, the machine's."""
+    name, container = socket.gethostname().split(".")[0], ird_container()
+    return os.environ.get("ISSUE_PIPELINE_HOSTNAME") or (container.group(1) if container else name)
 
 
 def ssh_command(host: str, script: str, port: str = "", connect: int = 30) -> list[str]:
@@ -2254,8 +2261,10 @@ def submit_host(directory: Path) -> str:
     scripts = sorted(
         directory.glob("*.sh"), key=lambda path: (path.name != "run.sh", "dev" not in path.name, path.name)
     )
+    # SSH_MACHINE_NAME=host, or the default in SSH_MACHINE_NAME="${SSH_MACHINE_NAME:-host}"
+    pattern = re.compile(r"""^\s*SSH_MACHINE_NAME=["']?(?:\$\{SSH_MACHINE_NAME:?-)?([\w.-]+)""", re.MULTILINE)
     for script in scripts:
-        match = re.search(r"^\s*SSH_MACHINE_NAME=(\S+)", script.read_text(errors="replace"), re.MULTILINE)
+        match = pattern.search(script.read_text(errors="replace"))
         if match:
             return match.group(1)
     return ""
@@ -2326,13 +2335,23 @@ def simulator_attempt(
     settings: dict[str, Any] = HW.get("quasar") or {}
     start_limit = 60 * int(settings.get(f"{label}_start_minutes", 15 if label == "emulation" else 30))
     test_limit = int(settings.get("test_timeout", 3600))
-    port = free_port()
     environment = {
         key: value
         for key, value in os.environ.items()
         if key not in ("NNG_SOCKET_ADDR", "TTEXALENS_TESTS_REMOTE", "CI_PIPELINE_ID")
     }
+    forwarded = os.environ.get("P_USER_DBD_PORT", "")
+    if ird_container() and forwarded.isdigit():
+        # the backend dials the address UMD gives it; into an ird container only through the port that ird forwards
+        # from the machine to the container's port 5555
+        port = 5555
+        environment["NNG_SOCKET_ADDR"] = f"tcp://{local_host()}:{forwarded}"
+    else:
+        port = free_port()
     environment.update(NNG_SOCKET_LOCAL_PORT=str(port), TTEXALENS_SIMULATOR=str(directory))
+    if label == "emulation":
+        # the emulation job ends after EMULATOR_TIMEOUT seconds, 180 by default; let it outlast the limits here
+        environment.setdefault("EMULATOR_TIMEOUT", str(start_limit + test_limit))
     environment["TTEXALENS_TESTS_NOC_ID"] = str(noc)
     offset, began, up = log.stat().st_size if log.exists() else 0, time.time(), 0.0
     code = 0
