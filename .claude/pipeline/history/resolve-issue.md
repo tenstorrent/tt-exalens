@@ -7,6 +7,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 - 2026-12-15: by the developer: the final outside review reviews the changes made since the last outside review.
 - 2026-12-15: by the developer: in auto mode one papa run covers every case of the session, after the last one closes; stage 6 runs the `papa` command that `next:` names. Why: a papa run costs about $4.40, and cases run as a batch closed around the same time anyway.
 - 2026-12-15: the three pipeline commands request Sonnet for orchestration.
+- 2026-12-15: by the developer: pass a model only when `spawn` names one; after Gate A it names opus for the planner. The cap on final outside reviews is one (`caps.final_review`).
 - 2026-12-14: by the developer: the skill no longer says commands get no unit tests: when the change touches what stays in a command, what it passes to the library or what it prints, one test runs it through the runner in `test/app/test_umd_ttexalens.py`; logic still goes into the library and is tested there.
 - 2026-12-14: by the developer: the blind guard for replays is gone; git's network commands stay refused for every role.
 - 2026-12-14: by the developer: tt-metal's triage tests no longer run in a case: no `triage` after `hw-test`, no `**Triage:**` line, and `advance report_ready` does not ask for them. Why: tt-metal pins the tt-exalens version its triage uses, so a check before that pin moves is enough; in 33 runs across 17 cases they never failed because of a change, and each case spent 6 to 20 minutes of both boards on them.
@@ -34,6 +35,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Cases behind the rules
 
+- Opus for planner rounds after Gate A, and one final outside review: 20261215-bh-rwc0-dst-read and 20261215-elf-load-bad-readback each used all three plan revisions and both final reviews. Planner rounds after Gate A cost about $9 per case on fable and would cost about half on opus; the second final review and the round after it cost about $5.50-6.50 per case and changed only low-severity points or docstrings.
 - "Why: such questions came back unanswered, needed the developer to skip them, or were left out against this file": 20261204-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag, 20261207-get-constant-constexpr-flag-3
 - "Why: in auto mode nobody reads Gate A, so in three cases the critique's respond-or-justify findings reached nobody, and twice what they named shipped: an issue item without a case, ...": 20261208-get-constant-constexpr-flag, 20261208-get-constant-constexpr-flag-2, 20261209-get-constant-returns-true-2
 - "Why: the test writer and the implementer follow the plan and cannot overrule it, ...": 20261210-get-constant-returns-true-2 (the second decoder beside `ElfVariable::read_value`: `review/01-plan.md` and `review/04-outside.md`, answered in `impl-report.md` as not changed, the plan's choice)

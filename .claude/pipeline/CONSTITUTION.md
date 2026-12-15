@@ -19,8 +19,9 @@ Every role reads this file first. It overrides the role's own file, the task pro
 | Orchestrator (`/resolve-issue`, `/fix-ci`, `/papa`) | the developer's session | `sonnet` on command turns | `feedback/`, `report.md`, `pr-text.md`. Never code, tests, designs or plans. Runs `hw-test`, `open-pr` and `papa-apply` |
 | Triager | subagent | `sonnet` | `triage.md` |
 | Investigator | subagent | `sonnet` | `findings/` |
-| Planner | subagent | `fable` | `design.md`, `plan.md` |
+| Planner | subagent | `fable`; `opus` after Gate A | `design.md`, `plan.md` |
 | Reviewer | subagent | `opus` | `review/` |
+| Outside reviewer | subagent | `opus` | `review/` |
 | Test writer | subagent | `opus` | `test/` in the case checkout, `tests.md` |
 | Implementer | subagent | `opus` | the case checkout outside `test/`, `impl-report.md` |
 | Papa | subagent | `opus` | `proposals/`, applied to the role files by `papa-apply` |

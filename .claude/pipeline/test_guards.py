@@ -119,6 +119,51 @@ class OrchestratorGuardTest(unittest.TestCase):
             self.assertIsNone(pipeline.guard_orchestrator({**edit, "agent_id": "a1"}))
 
 
+class ModelChoiceTest(unittest.TestCase):
+    """Planner rounds after Gate A run on opus; every other start uses the model in the role file."""
+
+    def start(self, model: str | None, approvals: dict[str, Any]) -> str | None:
+        status = {"id": "c1", "mode": "auto", "approvals": approvals}
+        tool_input: dict[str, Any] = {"subagent_type": "planner", "prompt": "Role: planner\nCase: c1\n"}
+        if model:
+            tool_input["model"] = model
+        event = {"tool_name": "Agent", "tool_input": tool_input, "session_id": "s1", "cwd": str(REPO)}
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / "c1").mkdir()
+            (Path(home) / "c1" / "status.json").write_text("{}")
+            (Path(home) / "t.jsonl").write_text("")
+            event["transcript_path"] = str(Path(home) / "t.jsonl")
+            with mock.patch.object(pipeline, "CASES", Path(home)), mock.patch.object(
+                pipeline, "load_status", return_value=status
+            ):
+                return pipeline.guard_orchestrator(event)
+
+    def test_revision_model(self) -> None:
+        approved = {"id": "c1", "approvals": {"plan": {"hash": "x"}}}
+        self.assertEqual(pipeline.revision_model(approved, "planner"), "opus")
+        self.assertIsNone(pipeline.revision_model({"id": "c1", "approvals": {}}, "planner"))
+        self.assertIsNone(pipeline.revision_model(approved, "implementer"))
+
+    def test_before_gate_a_no_model(self) -> None:
+        self.assertIsNone(self.start(None, {}))
+        self.assertIn("do not pass a model", self.start("opus", {}) or "")
+
+    def test_after_gate_a_opus(self) -> None:
+        approved = {"plan": {"hash": "x"}}
+        self.assertIsNone(self.start("opus", approved))
+        self.assertIn("model: opus", self.start(None, approved) or "")
+        self.assertIn("model: opus", self.start("fable", approved) or "")
+
+
+class OutsideReviewerFilesTest(unittest.TestCase):
+    def test_decisions_file_is_visible(self) -> None:
+        review = pipeline.CASES / "20261215-some-case" / "review"
+        self.assertIsNone(pipeline.guard_outside("outside-reviewer", review / "05-decisions.md"))
+        self.assertIsNone(pipeline.guard_outside("outside-reviewer", review / "04-diff.patch"))
+        self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review.parent / "plan.md"))
+        self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review.parent / "decisions.md"))
+
+
 class WebGuardTest(unittest.TestCase):
     """guard_web: the investigator reads only public pages of Tenstorrent's GitHub."""
 

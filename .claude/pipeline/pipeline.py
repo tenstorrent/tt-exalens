@@ -660,6 +660,17 @@ def header(text: str, key: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+REVISION_MODEL = "opus"
+
+
+def revision_model(status: Status, role: str) -> str | None:
+    """The model a role must be started with instead of its file's, or None for its file's.
+
+    Planner rounds after the first Gate A approval answer review findings and amend an approved design, which opus does
+    at half the price per token of the planner's own model, which writes the first design."""
+    return REVISION_MODEL if role == "planner" and "plan" in status["approvals"] else None
+
+
 def role_meta(role: str) -> dict[str, str]:
     path = REPO / ".claude" / "agents" / f"{role}.md"
     if not path.is_file():
@@ -4796,8 +4807,11 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
     earlier = budget_record(args.resume)
     tokens = int(earlier.get("tokens", 0)) if earlier else None
     output = agent_output(earlier) if earlier and role == "investigator" else None
+    wanted = revision_model(status, role)
     if not earlier or earlier.get("role") != role or earlier.get("case") not in ("", status["id"]):
         why = f"no record of a {role} {args.resume} on this case, so its context size is unknown"
+    elif wanted and wanted not in str(earlier.get("model") or ""):
+        why = f"it ran on {earlier.get('model') or 'another model'}, and after Gate A the {role} runs on {wanted}"
     elif output and not (output.is_file() and output.stat().st_size > 0):
         log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume, output=str(output))
         stopped = stopped_midway(earlier)
@@ -4964,6 +4978,17 @@ def cmd_spawn(args: argparse.Namespace) -> None:
                 f"covered everything before them: {last}. Review these changes, and say whether they fix its findings. "
                 "Do not repeat its findings that they leave alone: the roles have answered those."
             )
+        public, _ = public_decisions(status)
+        if public:
+            stated = numbered(case / "review", "decisions.md")
+            stated.write_text(
+                tidy(
+                    "# Decisions\n\nThe decisions the pull request description states, each with its reason.\n\n"
+                    + decisions_markdown(public)
+                    + "\n"
+                )
+            )
+            reads.append(str(stated))
         meta["head"] = git(checkout_dir(args.case), "rev-parse", "HEAD")
         if status["state"] == "implementing" and not args.after:
             bump(status, "final_review")
@@ -5005,11 +5030,12 @@ def cmd_spawn(args: argparse.Namespace) -> None:
     )
     if role == "investigator":
         lines.append("Question:")
+    wanted = revision_model(status, role)
+    if wanted:
+        meta["model"] = wanted
     log_event(args.case, event="spawn", role=role, mode=args.mode, asker=args.asker, output=output, **meta)
-    print(
-        f"subagent_type: {role}   (model from its file: {meta['model']}; never pass a model)\nprompt:\n"
-        + "\n".join(lines)
-    )
+    how = f"pass model: {wanted}, which replaces its file's after Gate A" if wanted else "never pass a model"
+    print(f"subagent_type: {role}   (model: {meta['model']}; {how})\nprompt:\n" + "\n".join(lines))
 
 
 def cmd_deltas(args: argparse.Namespace) -> None:
@@ -5926,10 +5952,20 @@ def guard_orchestrator(event: dict[str, Any]) -> str | None:
     role = tool_input.get("subagent_type")
     if event.get("tool_name") != "Agent" or role not in ROLES:
         return None
-    if tool_input.get("model"):
-        return f"do not pass a model: the {role} runs on the model named in .claude/agents/{role}.md"
     if not str(tool_input.get("prompt") or "").startswith(f"Role: {role}\n"):
         return f"start the {role} with exactly the prompt that '{RUN} spawn' prints (papa: '{RUN} papa')"
+    named_case = re.search(r"\nCase: ([\w.-]+)", str(tool_input.get("prompt") or ""))
+    wanted = (
+        revision_model(load_status(named_case.group(1)), role)
+        if named_case and (CASES / named_case.group(1) / "status.json").is_file()
+        else None
+    )
+    if (tool_input.get("model") or None) != wanted:
+        return (
+            f"start the {role} with model: {wanted}, as '{RUN} spawn' prints"
+            if wanted
+            else f"do not pass a model: the {role} runs on the model named in .claude/agents/{role}.md"
+        )
     tokens, cap = (
         transcript_usage(Path(str(event.get("transcript_path") or "")).expanduser(), main=True)[0],
         CONTEXT["hard_cap"],
@@ -6000,7 +6036,7 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
     print(json.dumps({"decision": "block", "reason": reason}))
 
 
-OUTSIDE_VISIBLE = re.compile(r"issue\.md|review/\d+-outside\.md|review/\d+-diff\.patch")
+OUTSIDE_VISIBLE = re.compile(r"issue\.md|review/\d+-outside\.md|review/\d+-diff\.patch|review/\d+-decisions\.md")
 
 
 def guard_outside(role: str, path: Path) -> str | None:
@@ -6011,8 +6047,8 @@ def guard_outside(role: str, path: Path) -> str | None:
     if located and (located[0] == "checkout" or OUTSIDE_VISIBLE.fullmatch(located[2].as_posix())):
         return None
     return (
-        "the outside reviewer sees only what a maintainer sees: issue.md, the diff file and its own review file in the "
-        "case directory, and the code in the case checkout"
+        "the outside reviewer sees only what a maintainer sees: issue.md, the diff file, the decisions file and its own "
+        "review file in the case directory, and the code in the case checkout"
     )
 
 
