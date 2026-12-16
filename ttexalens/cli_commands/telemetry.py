@@ -3,13 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 Usage:
-  telemetry [--tag=<tags>] [--list] [--diff] [--all] [--watch=<seconds>] [-s] [-d <device-id>]
+  telemetry [--tag=<tags>] [--list] [--diff] [--summary] [--all] [--watch=<seconds>] [-s] [-d <device-id>]
 
 Options:
   --tag=<tags>        Comma separated list of telemetry tag names or IDs to read. [default: all]
   --list              Print one table with a row per tag and a column per device.
   --diff              Print only tags whose values differ between devices, apart from IDs and counters
                       that always differ. Implies --list.
+  --summary           Print one table with a row per device and a column per main reading, to watch many
+                      devices at once, such as all chips of a Galaxy.
   --all               Also print tags that the firmware does not publish or does not implement.
   --watch=<seconds>   Read and redraw the telemetry every given number of seconds, until Ctrl+C.
   -s, --simple        Print simple output, without table borders.
@@ -19,6 +21,9 @@ Description:
   AICLK, temperature, power), then the tags in tables grouped by topic (board, power, thermal, clocks,
   AICLK arbitration, GDDR, Ethernet, harvesting, firmware), side by side as the terminal width allows.
   With --list, prints all tags in one table instead, with a column per device, so devices can be compared.
+  With --summary, prints one row per device instead: ASIC location, AICLK, ASIC and hottest GDDR temperature,
+  Vcore, TDP, TDC and fan speed, or the tags named with --tag, and an alerts column that names every read
+  tag in error or warning.
   Each value is shown in the units of its tag, or decoded into its fields: temperatures in °C, clocks
   in MHz, versions as major.minor.patch, enabled blocks as index ranges with their count. Identifiers and fields the
   firmware does not document are shown in hexadecimal. GDDR temperatures are top/bottom die of each of
@@ -92,6 +97,16 @@ BOARD_ID_HIGH, TDP, TDC, ASIC_TEMPERATURE, AICLK = 1, 7, 8, 11, 14
 ENABLED_ETH, ASIC_LOCATION, TDC_LIMIT_MAX, THM_LIMIT_THROTTLE, TDP_LIMIT_MAX = 35, 52, 55, 56, 64
 CONTEXT_TAGS = [BOARD_ID_HIGH, ASIC_LOCATION, AICLK, ASIC_TEMPERATURE, TDP]
 CONTEXT_TAGS += [THM_LIMIT_THROTTLE, ENABLED_ETH, TDP_LIMIT_MAX, TDC_LIMIT_MAX]
+
+# Columns of --summary when no tags are named: (header, tag ID)
+VCORE, FAN_SPEED, MAX_GDDR_TEMP = 6, 31, 51
+SUMMARY_COLUMNS = [("Loc", ASIC_LOCATION), ("AICLK", AICLK), ("ASIC", ASIC_TEMPERATURE), ("GDDR max", MAX_GDDR_TEMP)]
+SUMMARY_COLUMNS += [("Vcore", VCORE), ("TDP", TDP), ("TDC", TDC), ("Fan", FAN_SPEED)]
+
+# Styles that value_style gives to errors and warnings, and the tags it can give them to.
+# --summary reads only these for its alerts column, so that it stays quick with many devices.
+ALERT_STYLES = ("bold red", "yellow")
+ALERT_TAGS = [TDP, TDC, ASIC_TEMPERATURE, 21, 22, 46, 47, 48, 49, 50, 60, 69, 71]
 
 # Values that mean "nothing to show"
 INACTIVE_TEXTS = {"N/A", "not implemented", "not reported", "not set", "none", "not read", "no fan control"}
@@ -325,6 +340,44 @@ def render_list(
     return Group(*summaries, table)
 
 
+def alerts(device: Device, values: TagValues) -> Text:
+    """Names the tags of a device whose values are errors, then those that are warnings, in their colors."""
+    names: dict[str, list[str]] = {style: [] for style in ALERT_STYLES}
+    for tag_id, raw in values.items():
+        style = value_style(tag_id, raw, format_value(device, tag_id, raw), values, device.is_blackhole())
+        if style in names:
+            names[style].append(telemetry_tags_by_id[tag_id].name)
+    alert = Text(", ").join(Text(name, style=style) for style in ALERT_STYLES for name in names[style])
+    return alert if alert.plain else Text("-", style="dim")
+
+
+def render_summary(
+    devices: list[Device], columns: list[tuple[str, int]], values: dict[int, TagValues], simple_print: bool
+) -> RenderableType:
+    """One table with a row per device, so that many devices fit on one screen."""
+    table = Table(
+        title="Firmware telemetry",
+        title_style="bold magenta",
+        box=box.SIMPLE if simple_print else box.ROUNDED,
+    )
+    table.add_column("Device", style="bold green", no_wrap=True, justify="right")
+    table.add_column("Card", style="cyan", no_wrap=True)
+    for header, _ in columns:
+        table.add_column(header, style="green", no_wrap=True, justify="right")
+    table.add_column("Alerts", no_wrap=True, overflow="ellipsis")
+    for device in devices:
+        device_values = values[device.id]
+        board_id_high = device_values.get(BOARD_ID_HIGH)
+        card = (card_type(board_id_high) or "unknown") if board_id_high is not None else "N/A"
+        table.add_row(
+            str(device.id),
+            card,
+            *[value_cell(device, tag_id, device_values) for _, tag_id in columns],
+            alerts(device, device_values),
+        )
+    return table
+
+
 def run(cmd_text: str, context: Context, ui_state: UIState):
     dopt = tt_docopt(command_metadata, cmd_text)
     try:
@@ -333,9 +386,16 @@ def run(cmd_text: str, context: Context, ui_state: UIState):
         util.ERROR(str(e))
         return None
     # Tags named with --tag are always shown
-    show_all = dopt.args["--all"] or bool(dopt.args["--tag"] and dopt.args["--tag"] != "all")
+    tags_named = bool(dopt.args["--tag"] and dopt.args["--tag"] != "all")
+    show_all = dopt.args["--all"] or tags_named
     diff_only = dopt.args["--diff"]
     list_view = dopt.args["--list"] or diff_only
+    summary_view = dopt.args["--summary"]
+    if summary_view and list_view:
+        util.ERROR("--summary prints a row per device and cannot be combined with --list or --diff.")
+        return None
+    # Tags named with --tag become the columns of --summary
+    summary_columns = tags if tags_named else SUMMARY_COLUMNS
     simple_print = dopt.args["--simple"]
 
     interval: float | None = None
@@ -360,28 +420,42 @@ def run(cmd_text: str, context: Context, ui_state: UIState):
         util.ERROR("--diff compares devices. Select more than one, for example with -d all.")
         return None
 
-    tag_ids = [tag_id for _, tag_id in tags] + CONTEXT_TAGS
+    if summary_view:
+        tag_ids = [tag_id for _, tag_id in summary_columns] + CONTEXT_TAGS + ALERT_TAGS
+    else:
+        tag_ids = [tag_id for _, tag_id in tags] + CONTEXT_TAGS
 
-    def render() -> RenderableType:
-        values = {device.id: read_values(device, tag_ids) for device in devices}
+    def collect() -> dict[int, TagValues]:
+        return {device.id: read_values(device, tag_ids) for device in devices}
+
+    def render(values: dict[int, TagValues]) -> RenderableType:
+        if summary_view:
+            return render_summary(devices, summary_columns, values, simple_print)
         if list_view:
             return render_list(devices, tags, values, show_all, diff_only, simple_print)
         return render_grouped(devices, tags, values, show_all, simple_print)
 
     if interval is None:
-        console.print(render())
+        console.print(render(collect()))
         return None
 
     def render_watched() -> RenderableType:
+        # Read every device first, so the screen is redrawn once, with values and time of the same reading
+        values = collect()
         footer = Text(f"Updated {time.strftime('%H:%M:%S')}, every {interval:g} s. Press Ctrl+C to stop.", style="dim")
-        return Group(render(), footer)
+        return Group(render(values), footer)
 
+    # The full screen mode overwrites each line in place. The normal mode erases the old lines before it
+    # writes the new ones, which makes the bottom of the output blink on every refresh.
+    frame = render_watched()
     try:
-        with Live(render_watched(), console=console, auto_refresh=False) as live:
+        with Live(frame, console=console, auto_refresh=False, screen=True) as live:
             while True:
                 time.sleep(interval)
-                live.update(render_watched(), refresh=True)
+                frame = render_watched()
+                live.update(frame, refresh=True)
     except KeyboardInterrupt:
         pass
-    console.print()
+    # Leaving the full screen clears it, so print the last reading to keep it
+    console.print(frame)
     return None

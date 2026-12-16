@@ -1,13 +1,37 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 # SPDX-License-Identifier: Apache-2.0
+import io
 import unittest
 
 from parameterized import parameterized
 
-from ttexalens.cli_commands.telemetry import TAG_GROUPS, TagValues, group_tags, is_shown, parse_tags, value_style
+from typing import cast
+
+from rich.console import Console
+
+from ttexalens.cli_commands.telemetry import (
+    ALERT_STYLES,
+    ALERT_TAGS,
+    SUMMARY_COLUMNS,
+    TAG_GROUPS,
+    TagValues,
+    alerts,
+    group_tags,
+    is_shown,
+    parse_tags,
+    render_summary,
+    value_style,
+)
+from ttexalens.device import Device
 from ttexalens.exceptions import TTException
-from ttexalens.firmware_telemetry import WORMHOLE_TAG_FORMATS, telemetry_tags_by_id, telemetry_tags_map
+from ttexalens.firmware_telemetry import (
+    WORMHOLE_TAG_FORMATS,
+    FirmwareTelemetry,
+    telemetry_tags_by_id,
+    telemetry_tags_map,
+)
+from ttexalens.util import FirmwareVersion
 
 
 class TestTelemetryCommand(unittest.TestCase):
@@ -138,6 +162,57 @@ class TestTelemetryValueStyle(unittest.TestCase):
         self.assertTrue(is_shown(tag("aiclk"), values))
         self.assertFalse(is_shown(tag("asic_id"), values))
         self.assertFalse(is_shown(tag("vreg_temperature"), values))
+
+
+class FakeBlackhole:
+    """Just enough of a Device to format and style telemetry values without hardware."""
+
+    firmware_version = FirmwareVersion(19, 0, 0)
+
+    def __init__(self, id: int):
+        self.id = id
+        self.firmware_telemetry = FirmwareTelemetry(cast(Device, self))
+
+    def is_blackhole(self) -> bool:
+        return True
+
+    def is_wormhole(self) -> bool:
+        return False
+
+
+class TestTelemetrySummary(unittest.TestCase):
+    LIMITS: TagValues = {tag("thm_limit_throttle"): 90, tag("tdp_limit_max"): 125, tag("tdc_limit_max"): 500}
+
+    def test_alert_tags_cover_every_styled_tag(self):
+        # --summary reads only ALERT_TAGS for its alerts, so no other tag may ever be styled as an alert
+        for tag_id in telemetry_tags_by_id:
+            for raw in (1, 0x7FFFFFFF, 0xFFFFFFFE, 0xAAAAAAAA, 0x00010001):
+                values = {**self.LIMITS, tag("enabled_eth"): 0xFFFF, tag_id: raw}
+                if value_style(tag_id, raw, "", values) in ALERT_STYLES:
+                    self.assertIn(tag_id, ALERT_TAGS, telemetry_tags_by_id[tag_id].name)
+
+    def test_alerts_list_errors_before_warnings(self):
+        device = cast(Device, FakeBlackhole(0))
+        values: TagValues = {**self.LIMITS, tag("gddr_2_3_corr_errs"): 1, tag("therm_trip_count"): 1}
+        self.assertEqual(alerts(device, values).plain, "therm_trip_count, gddr_2_3_corr_errs")
+
+    def test_no_alerts(self):
+        device = cast(Device, FakeBlackhole(0))
+        values: TagValues = {**self.LIMITS, tag("asic_temperature"): 60 << 16, tag("gddr_uncorr_errs"): 0}
+        self.assertEqual(alerts(device, values).plain, "-")
+
+    def test_row_per_device(self):
+        devices = [cast(Device, FakeBlackhole(device_id)) for device_id in range(32)]
+        values: dict[int, TagValues] = {
+            device.id: {**self.LIMITS, tag("board_id_high"): 0x471, tag("asic_location"): device.id, tag("aiclk"): 1350}
+            for device in devices
+        }
+        console = Console(file=io.StringIO(), width=200, record=True)
+        console.print(render_summary(devices, SUMMARY_COLUMNS, values, simple_print=True))
+        lines = console.export_text().splitlines()
+        rows = [line.split() for line in lines if "galaxy-blackhole" in line]
+        self.assertEqual([row[0] for row in rows], [str(device_id) for device_id in range(32)])
+        self.assertTrue(all("1350 MHz" in line for line in lines if "galaxy-blackhole" in line))
 
 
 if __name__ == "__main__":

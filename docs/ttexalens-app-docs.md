@@ -2469,7 +2469,7 @@ reg dbg(0x54) --neo 1
 ### Usage
 
 ```
-telemetry [--tag=<tags>] [--list] [--diff] [--all] [--watch=<seconds>] [-s] [-d <device-id>]
+telemetry [--tag=<tags>] [--list] [--diff] [--summary] [--all] [--watch=<seconds>] [-s] [-d <device-id>]
 ```
 
 
@@ -2479,6 +2479,9 @@ Reads ARC firmware telemetry. For each device, prints a summary line (card, ASIC
 AICLK, temperature, power), then the tags in tables grouped by topic (board, power, thermal, clocks,
 AICLK arbitration, GDDR, Ethernet, harvesting, firmware), side by side as the terminal width allows.
 With --list, prints all tags in one table instead, with a column per device, so devices can be compared.
+With --summary, prints one row per device instead: ASIC location, AICLK, ASIC and hottest GDDR temperature,
+Vcore, TDP, TDC and fan speed, or the tags named with --tag, and an alerts column that names every read
+tag in error or warning.
 Each value is shown in the units of its tag, or decoded into its fields: temperatures in °C, clocks
 in MHz, versions as major.minor.patch, enabled blocks as index ranges with their count. Identifiers and fields the
 firmware does not document are shown in hexadecimal. GDDR temperatures are top/bottom die of each of
@@ -2498,6 +2501,7 @@ named with --tag or --all is given.
 - `--tag` = **\<tags\>**: Comma separated list of telemetry tag names or IDs to read. [default: all]
 - `--list`: Print one table with a row per tag and a column per device.
 - `--diff`: Print only tags whose values differ between devices, apart from IDs and counters that always differ. Implies --list.
+- `--summary`: Print one table with a row per device and a column per main reading, to watch many devices at once, such as all chips of a Galaxy.
 - `--all`: Also print tags that the firmware does not publish or does not implement.
 - `--watch` = **\<seconds\>**: Read and redraw the telemetry every given number of seconds, until Ctrl+C.
 - `-s,` = **--simple**: Print simple output, without table borders.
