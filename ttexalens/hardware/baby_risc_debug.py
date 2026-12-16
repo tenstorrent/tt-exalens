@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: (c) 2025 Tenstorrent AI ULC
 #
 # SPDX-License-Identifier: Apache-2.0
+
+# Debug interface of the baby RISC-V cores:
+# https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md
+
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
@@ -442,7 +446,6 @@ class BabyRiscDebugHardware:
         """
         Read a control and status register (CSR) of a halted core.
         The debug module ignores the command while the core runs, and an unimplemented CSR reads as 0.
-        See https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md
         Args:
             csr_index (int): CSR number, 0 to 0xFFF.
         Returns:
@@ -461,7 +464,6 @@ class BabyRiscDebugHardware:
         Write a control and status register (CSR) of a halted core.
         Read-only and unimplemented CSRs ignore the write. If the core halted with a CSR set or clear instruction
         (csrrs, csrrc, csrrsi or csrrci) in its execute stage, the write sets or clears the bits of value instead.
-        See https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md
         Args:
             csr_index (int): CSR number, 0 to 0xFFF.
             value (int): Value to write.
