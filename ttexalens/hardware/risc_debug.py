@@ -186,7 +186,7 @@ class RiscDebug:
             raise ValueError(f"Value out of bounds: value=0x{value:08x}. Value must fit within 32 bits.")
 
     def _validate_csr_index(self, csr_index: int) -> None:
-        """Validate that a CSR number fits in the 12-bit CSR address space."""
+        """Validate that a CSR number fits in the standard RISC-V ISA 12-bit CSR address space."""
         if not 0 <= csr_index <= 0xFFF:
             raise ValueError(f"Invalid CSR number {csr_index:#x}. Must be between 0 and 0xfff.")
 
