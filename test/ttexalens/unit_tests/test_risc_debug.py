@@ -684,6 +684,65 @@ class TestDebugging(unittest.TestCase):
         self.assertTrue(self.core_sim.is_halted(), "Core should be halted.")
         self.assertFalse(self.core_sim.is_ebreak_hit(), "ebreak should not be the cause.")
 
+    def test_continue_from_ebreak_keeps_csr(self):
+        """Test that continuing from an ebreak keeps the CSR value the program set before it (issue #1371)."""
+        if not self.device.is_blackhole():
+            self.skipTest("Continuing from an ebreak resets the CSRs only on Blackhole (issue #1371).")
+
+        csr = 0x7C0
+        l1_data_cache_off = 1 << 3
+        sentinel = 0x12345678
+        before_addr = 0x10000
+        after_addr = 0x11000
+        l1 = self.core_sim.risc_debug.baby_risc_info.l1
+        before_noc_addr = l1.translate_to_noc_address(before_addr)
+        after_noc_addr = l1.translate_to_noc_address(after_addr)
+        assert before_noc_addr is not None and after_noc_addr is not None, "Translated NOC address should not be None."
+        self.core_sim.write_data_checked(before_noc_addr, sentinel)
+        self.core_sim.write_data_checked(after_noc_addr, sentinel)
+
+        # Set bit 3 of CSR 0x7C0 (L1 data cache off), as tt-metal firmware does at startup, and store the CSR
+        # before and after the ebreak.
+        # C++:
+        #   asm volatile ("csrs 0x7c0, %0" : : "r"(0x8));
+        #   *(int*)0x10000 = read_csr(0x7c0);
+        #   asm volatile ("ebreak");
+        #   *(int*)0x11000 = read_csr(0x7c0);
+        #   while (true);
+        self.program_writer.append_load_constant_to_register(10, l1_data_cache_off)
+        self.program_writer.append_csrrs(0, csr, 10)  # csrs 0x7c0, x10
+        self.program_writer.append_csrrs(11, csr, 0)  # csrr x11, 0x7c0
+        self.program_writer.append_load_constant_to_register(12, before_addr)
+        self.program_writer.append_store_word_to_memory_from_register(12, 11)
+        ebreak_offset = len(self.program_writer.instructions) * 4
+        self.program_writer.append_ebreak()
+        self.program_writer.append_csrrs(13, csr, 0)  # csrr x13, 0x7c0
+        self.program_writer.append_load_constant_to_register(12, after_addr)
+        self.program_writer.append_store_word_to_memory_from_register(12, 13)
+        self.program_writer.append_while_true()
+        self.program_writer.write_program()
+
+        self.core_sim.set_reset(False)
+
+        self.assertTrue(self.core_sim.is_halted(), "Core should be halted.")
+        self.assertTrue(self.core_sim.is_ebreak_hit(), "ebreak should be the cause.")
+        csr_before = self.core_sim.read_data(before_noc_addr)
+        self.assertTrue(csr_before & l1_data_cache_off, f"Bit 3 of CSR 0x7C0 should be set, read 0x{csr_before:08x}.")
+        self.assertEqual(self.core_sim.read_data(after_noc_addr), sentinel, "Core should not run past the ebreak.")
+
+        # Read the PC and a register, as a debugger does at a breakpoint. Memory reads through the debug interface
+        # are left out: after one, a plain CONTINUE stops again at the end of the ebreak NOP padding (issue #1371).
+        self.assertPcEquals(ebreak_offset + 4)
+        self.assertEqual(self.core_sim.read_gpr(11), csr_before)
+
+        self.core_sim.continue_execution()
+
+        csr_after = self.core_sim.read_data(after_noc_addr)
+        self.assertNotEqual(csr_after, sentinel, "Core should run past the ebreak after continue.")
+        self.assertEqual(
+            csr_after, csr_before, f"CSR 0x7C0 changed from 0x{csr_before:08x} to 0x{csr_after:08x} across the ebreak."
+        )
+
     def test_invalidate_cache(self):
         if self.core_sim.is_eth_block() or self.core_sim.location.noc_block.block_type == "dram":
             self.skipTest("This test is not applicable for ETH cores or DRAM blocks.")

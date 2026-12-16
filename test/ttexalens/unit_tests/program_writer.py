@@ -169,6 +169,14 @@ class RiscvProgramWriter:
             | 0b1100011
         )
 
+    def append_csrrs(self, destination_register: int, csr: int, source_register: int):
+        """Read the CSR into destination_register, then set the CSR bits that are set in source_register."""
+        # https://riscv-software-src.github.io/riscv-unified-db/manual/html/isa/isa_20240411/insts/csrrs.html
+        assert 0 <= destination_register < 32, "Destination register must be between 0 and 31"
+        assert 0 <= csr < 4096, "CSR number must be between 0 and 4095"
+        assert 0 <= source_register < 32, "Source register must be between 0 and 31"
+        self.append((csr << 20) | (source_register << 15) | (0b010 << 12) | (destination_register << 7) | 0b1110011)
+
     def generate_jal(self, offset: int, return_register: int = 0) -> int:
         """Jump to a PC-relative offset and store the return address in return_register."""
         # https://riscv-software-src.github.io/riscv-unified-db/manual/html/isa/isa_20240411/insts/jal.html
