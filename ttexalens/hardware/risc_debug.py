@@ -150,6 +150,29 @@ class RiscDebug:
         pass
 
     @abstractmethod
+    def read_csr(self, csr_index: int) -> int:
+        """
+        Read a control and status register (CSR) through the debug interface.
+        Raises TTException if the core has no CSRs or the debugger cannot reach this one.
+        Args:
+            csr_index (int): CSR number, 0 to 0xFFF.
+        Returns:
+            int: Value of the CSR.
+        """
+        pass
+
+    @abstractmethod
+    def write_csr(self, csr_index: int, value: int) -> None:
+        """
+        Write a control and status register (CSR) through the debug interface.
+        Raises TTException if the core has no CSRs or the debugger cannot reach this one.
+        Args:
+            csr_index (int): CSR number, 0 to 0xFFF.
+            value (int): Value to write to the CSR.
+        """
+        pass
+
+    @abstractmethod
     def get_pc(self) -> int:
         """
         Get PC through debug bus if available,
@@ -161,6 +184,11 @@ class RiscDebug:
         """Validate that a value fits within 32 bits for SBA access."""
         if value < 0 or value > 0xFFFFFFFF:
             raise ValueError(f"Value out of bounds: value=0x{value:08x}. Value must fit within 32 bits.")
+
+    def _validate_csr_index(self, csr_index: int) -> None:
+        """Validate that a CSR number fits in the 12-bit CSR address space."""
+        if not 0 <= csr_index <= 0xFFF:
+            raise ValueError(f"Invalid CSR number {csr_index:#x}. Must be between 0 and 0xfff.")
 
     def _validate_safe_access(self, address: int, size_bytes: int, is_write: bool = False) -> None:
         self.risc_info.memory_map.validate_private_access(self.risc_location.location, address, size_bytes, is_write)

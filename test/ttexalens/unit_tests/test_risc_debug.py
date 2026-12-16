@@ -10,7 +10,7 @@ from test.ttexalens.unit_tests.program_writer import RiscvProgramWriter
 from ttexalens import Context, write_to_device
 from ttexalens.device import Device
 from ttexalens.hardware.baby_risc_debug import BabyRiscDebugWatchpointState, get_register_index
-from ttexalens.exceptions import RiscHaltError
+from ttexalens.exceptions import RiscHaltError, TTException
 
 
 @parameterized_class(
@@ -160,6 +160,62 @@ class TestDebugging(unittest.TestCase):
             self.assertEqual(self.core_sim.read_gpr(i), 0x12345678, f"Register x{i} should be 0x12345678.")
             self.core_sim.write_gpr(i, 0x87654321)
             self.assertEqual(self.core_sim.read_gpr(i), 0x87654321, f"Register x{i} should be 0x87654321.")
+
+    def test_read_write_csr(self):
+        """Write a scratch CSR through the debugging interface and read it back."""
+        if self.device.is_wormhole():
+            self.skipTest("Wormhole RISC cores have no CSRs.")
+
+        # hwa_mask, a 32-bit scratch CSR on Blackhole and Quasar, reset to 0
+        csr = 0x7C4
+        value = 0x12345678
+
+        # Write code for brisc core at address 0
+        # C++:
+        #   while (true);
+        # The NOP after the loop is the instruction a wrong-path fetch can bring into the execute stage. A csrrs or
+        # csrrc left there by an earlier test would turn the debug CSR write into a bit set or clear.
+        self.program_writer.append_while_true()
+        self.program_writer.append_nop()
+        self.program_writer.write_program()
+
+        # Take risc out of reset and halt it
+        self.core_sim.set_reset(False)
+        self.core_sim.halt()
+
+        self.core_sim.risc_debug.write_csr(csr, value)
+        self.assertEqual(self.core_sim.risc_debug.read_csr(csr), value, f"CSR 0x{csr:03x} should be 0x{value:08x}.")
+
+    def test_read_write_csr_not_supported(self):
+        """Test that reading or writing a CSR raises on Wormhole, whose RISC cores have no CSRs."""
+        if not self.device.is_wormhole():
+            self.skipTest("Only Wormhole RISC cores have no CSRs.")
+
+        # The core is in reset, which must not hide that it has no CSRs
+        with self.assertRaises(TTException):
+            self.core_sim.risc_debug.read_csr(0x7C0)
+        with self.assertRaises(TTException):
+            self.core_sim.risc_debug.write_csr(0x7C0, 0)
+
+    @parameterized.expand([(-1, None), (0x1000, None), (0x1000, 0), (0x7C4, -1), (0x7C4, 2**32)])
+    def test_invalid_read_write_csr(self, csr_index: int, value: int | None):
+        """Test invalid inputs for CSR read and write."""
+        if self.device.is_wormhole():
+            self.skipTest("Wormhole RISC cores have no CSRs.")
+
+        # Halt the core first, so that only the invalid input can make the access fail
+        # C++:
+        #   while (true);
+        self.program_writer.append_while_true()
+        self.program_writer.write_program()
+        self.core_sim.set_reset(False)
+        self.core_sim.halt()
+
+        with self.assertRaises(ValueError):
+            if value is None:
+                self.core_sim.risc_debug.read_csr(csr_index)
+            else:
+                self.core_sim.risc_debug.write_csr(csr_index, value)
 
     def test_read_write_l1_memory(self):
         """Testing read_memory and write_memory through debugging interface on L1 memory range."""
@@ -730,10 +786,12 @@ class TestDebugging(unittest.TestCase):
         self.assertTrue(csr_before & l1_data_cache_off, f"Bit 3 of CSR 0x7C0 should be set, read 0x{csr_before:08x}.")
         self.assertEqual(self.core_sim.read_data(after_noc_addr), sentinel, "Core should not run past the ebreak.")
 
-        # Read the PC and a register, as a debugger does at a breakpoint. Memory reads through the debug interface
-        # are left out: after one, a plain CONTINUE stops again at the end of the ebreak NOP padding (issue #1371).
+        # Read the PC, a register and the CSR, as a debugger does at a breakpoint. Memory reads through the debug
+        # interface are left out: after one, a plain CONTINUE stops again at the end of the ebreak NOP padding
+        # (issue #1371).
         self.assertPcEquals(ebreak_offset + 4)
         self.assertEqual(self.core_sim.read_gpr(11), csr_before)
+        self.assertEqual(self.core_sim.risc_debug.read_csr(csr), csr_before)
 
         self.core_sim.continue_execution()
 

@@ -68,6 +68,12 @@ class RocketCoreDebug(RiscDebug):
     def write_gpr(self, register_index: int, value: int) -> None:
         raise NotImplementedError("write_gpr must be implemented by subclasses of RocketCoreDebug")
 
+    def read_csr(self, csr_index: int) -> int:
+        raise NotImplementedError("read_csr must be implemented by subclasses of RocketCoreDebug")
+
+    def write_csr(self, csr_index: int, value: int) -> None:
+        raise NotImplementedError("write_csr must be implemented by subclasses of RocketCoreDebug")
+
     def get_pc(self) -> int:
         raise NotImplementedError("get_pc must be implemented by subclasses of RocketCoreDebug")
 
