@@ -324,7 +324,7 @@ class BabyRiscDebugHardware:
     def flush(self, pc_address: int):
         """
         Flush the pipeline and reset PC to the specified address.
-
+        Flushing has the side effect of resetting CSRs.
         Args:
             pc_address (int): The address to set the PC to after flushing
         """
