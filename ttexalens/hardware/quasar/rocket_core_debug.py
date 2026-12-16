@@ -7,7 +7,7 @@ from typing import Any, Callable, Generator
 import time
 
 from ttexalens import util
-from ttexalens.exceptions import RiscHaltError
+from ttexalens.exceptions import RiscHaltError, TTException
 from ttexalens.hardware.baby_risc_info import BabyRiscInfo
 from ttexalens.hardware.rocket_core_debug import RocketCoreDebug, TIMEOUT
 from ttexalens.register_store import RegisterStore
@@ -38,6 +38,13 @@ DCSR_EBREAKM = 1 << 15
 DCSR_CAUSE_MASK = 0x7 << 6
 DCSR_CAUSE_EBREAK = 1 << 6
 
+# funct3 of the Zicsr instructions
+FUNCT3_CSRRW = 0b001
+FUNCT3_CSRRS = 0b010
+
+# dscratch0 and dscratch1: the debug ROM keeps the hart's s0/s1 and its own pointer in them
+DEBUG_ROM_CSRS = (0x7B2, 0x7B3)
+
 # Access Register abstract command, 64-bit, postexec=1, no register transfer.
 CMD_EXEC_PROGBUF = (3 << 20) | (1 << 18)
 
@@ -47,7 +54,7 @@ DMSTATUS_ANYRESUMEACK = 1 << 16
 GPR_REGNO_BASE = 0x1000
 CMD_READ_GPR_BASE = (3 << 20) | (1 << 17) | GPR_REGNO_BASE
 CMD_WRITE_GPR_BASE = (3 << 20) | (1 << 17) | (1 << 16) | GPR_REGNO_BASE
-SCRATCH_GPR_INDEX = 5  # x5, clobbered by the dpc read sequence
+SCRATCH_GPR_INDEX = 5  # x5, saved and restored around the program-buffer CSR accesses
 
 # System Bus Access Control and Status (SBCS) fields.
 SBCS_SBBUSY = 1 << 21
@@ -55,6 +62,11 @@ SBCS_SBREADONADDR = 1 << 20
 SBCS_SBACCESS_32 = 2 << 17
 SBCS_SBERROR_MASK = 0x7 << 12
 SBCS_SBBUSYERROR = 1 << 22
+
+
+def csr_instruction(funct3: int, rd: int, csr_index: int, rs1: int) -> int:
+    """Encode a Zicsr instruction (SYSTEM opcode)."""
+    return (csr_index << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0b1110011
 
 
 class QuasarRocketCoreDebug(RocketCoreDebug):
@@ -140,9 +152,7 @@ class QuasarRocketCoreDebug(RocketCoreDebug):
     def is_ebreak_hit(self) -> bool:
         if not self.is_halted():
             return False
-        scratch = self._read_gpr_via_debug_module(SCRATCH_GPR_INDEX)
         dcsr = self._read_csr_through_debug_module(INSN_CSRR_X5_DCSR)
-        self._write_gpr_via_debug_module(SCRATCH_GPR_INDEX, scratch)
         return dcsr & DCSR_CAUSE_MASK == DCSR_CAUSE_EBREAK
 
     def halt(self) -> None:
@@ -247,6 +257,29 @@ class QuasarRocketCoreDebug(RocketCoreDebug):
         else:
             self._write_gpr_via_debug_module(register_index, value)
 
+    def read_csr(self, csr_index: int) -> int:
+        """
+        Read a CSR by running csrrs x5, csr, x0 in the program buffer. A running core is halted for the access.
+        Raises TTException if the CSR is not implemented, which makes the instruction trap.
+        """
+        self._validate_rocket_csr_index(csr_index)
+        return self._read_csr_through_debug_module(csr_instruction(FUNCT3_CSRRS, SCRATCH_GPR_INDEX, csr_index, 0))
+
+    def write_csr(self, csr_index: int, value: int) -> None:
+        """
+        Write a CSR by running csrrw x0, csr, x5 in the program buffer. A running core is halted for the access.
+        Raises TTException if the CSR is not implemented or is read-only, which makes the instruction trap.
+        """
+        self._validate_rocket_csr_index(csr_index)
+        if not 0 <= value <= 2**64 - 1:
+            raise ValueError(f"Value out of range: 0x{value:x}. Must fit within 64 bits.")
+        self._write_csr_through_debug_module(value, csr_instruction(FUNCT3_CSRRW, 0, csr_index, SCRATCH_GPR_INDEX))
+
+    def _validate_rocket_csr_index(self, csr_index: int) -> None:
+        self._validate_csr_index(csr_index)
+        if csr_index in DEBUG_ROM_CSRS:
+            raise TTException(f"CSR 0x{csr_index:03x} cannot be accessed: the debug ROM uses dscratch0 and dscratch1.")
+
     def _abstract_wait_not_busy(self, timeout: int = TIMEOUT) -> int:
         """Poll ABSTRACTCS until the abstract command engine is idle. Return the command error code."""
         start_time = time.time()
@@ -264,6 +297,9 @@ class QuasarRocketCoreDebug(RocketCoreDebug):
         self.ensure_debug_module_is_active()
         with self.ensure_halted():
             self._abstract_wait_not_busy()  # Enusre idle before issuing a new command
+            # Abstract commands run on the hart that DMCONTROL selects, and another core's halt or continue changes it
+            hartsel = self.baby_risc_info.risc_id << 16
+            self.register_store.write_register("TT_DEBUG_MODULE_APB_DMCONTROL", DMACTIVE | hartsel)
             self.register_store.write_register(
                 "TT_DEBUG_MODULE_APB_ABSTRACTCS", ABSTRACTS_CMDERR_MASK
             )  # Clear any sticky cmderr
@@ -273,7 +309,7 @@ class QuasarRocketCoreDebug(RocketCoreDebug):
             self.register_store.write_register("TT_DEBUG_MODULE_APB_COMMAND", command)
             cmderr = self._abstract_wait_not_busy()  # Wait for completion and get cmderr
             if cmderr != 0:
-                raise Exception(f"Abstract command 0x{command:x} failed with command error {cmderr}")
+                raise TTException(f"Abstract command 0x{command:x} failed with command error {cmderr}")
 
     def _execute_program_buffer(self, insn0: int, insn1: int) -> None:
         """Stage two instructions into the program buffer and execute them."""
@@ -302,12 +338,24 @@ class QuasarRocketCoreDebug(RocketCoreDebug):
         self._execute_abstract_command(CMD_WRITE_GPR_BASE + index, stage_value)
 
     def _read_csr_through_debug_module(self, read_csr_insn: int) -> int:
-        self._execute_program_buffer(read_csr_insn, INSN_EBREAK)
-        return self._read_gpr_via_debug_module(SCRATCH_GPR_INDEX)
+        """Run a CSR instruction that reads into x5 in the program buffer and return x5. x5 keeps its value."""
+        with self.ensure_halted():
+            saved_x5 = self._read_gpr_via_debug_module(SCRATCH_GPR_INDEX)
+            try:
+                self._execute_program_buffer(read_csr_insn, INSN_EBREAK)
+                return self._read_gpr_via_debug_module(SCRATCH_GPR_INDEX)
+            finally:
+                self._write_gpr_via_debug_module(SCRATCH_GPR_INDEX, saved_x5)
 
     def _write_csr_through_debug_module(self, value: int, write_csr_insn: int) -> None:
-        self._write_gpr_via_debug_module(SCRATCH_GPR_INDEX, value)
-        self._execute_program_buffer(write_csr_insn, INSN_EBREAK)
+        """Run a CSR instruction that writes from x5 in the program buffer, with value in x5. x5 keeps its value."""
+        with self.ensure_halted():
+            saved_x5 = self._read_gpr_via_debug_module(SCRATCH_GPR_INDEX)
+            try:
+                self._write_gpr_via_debug_module(SCRATCH_GPR_INDEX, value)
+                self._execute_program_buffer(write_csr_insn, INSN_EBREAK)
+            finally:
+                self._write_gpr_via_debug_module(SCRATCH_GPR_INDEX, saved_x5)
 
     def _read_pc_through_debug_module(self) -> int:
         """Read the program counter (dpc) of a halted hart through the debug module."""
