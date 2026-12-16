@@ -4,6 +4,7 @@ The changelog of the file and the cases behind its rules. Papa reads this file a
 
 ## Changelog
 
+- 2026-12-16: by the developer: cut to the rules a capable model would not follow unasked, after research on instruction files (Gloaguen et al., IFScale); "Why:" lines move to this file. The reasons the file gave: "Can the condition the report needs ...": a bug that no supported system can reach changes what the fix should be.
 - 2026-12-14: the reasons for the history question and the supported-system question no longer tell one batch's and one issue's story.
 - 2026-12-11: the triager asks only about history up to the base commit.
 - 2026-12-10: the changelog and the case lists moved here from the role file, which has a word limit now (`word_limits` in config.json).

@@ -78,6 +78,17 @@ class FinalReviewDiffTest(unittest.TestCase):
         self.spawned("0" * 40, self.review)
         self.assertEqual(pipeline.final_review_base(CASE), ("", ""))
 
+    def test_an_app_docs_commit_after_the_review_needs_a_final_review(self) -> None:
+        reviewed = pipeline.git(self.checkout, "rev-parse", "HEAD")
+        self.spawned(reviewed, self.review)
+        self.assertEqual(pipeline.final_review_missing(CASE), "")
+        (self.checkout / "docs").mkdir()
+        docs = self.commit(pipeline.APP_DOCS, "app docs")
+        status = json.loads((self.case / "status.json").read_text())
+        (self.case / "status.json").write_text(json.dumps({**status, "app_docs": {"head": docs}}))
+        self.assertEqual(pipeline.final_review_missing(CASE), docs)
+        self.assertTrue(pipeline.covers(pipeline.load_status(CASE), self.checkout, reviewed))
+
 
 if __name__ == "__main__":
     unittest.main()

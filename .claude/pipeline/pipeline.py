@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import concurrent.futures
 import copy
 import dataclasses
@@ -20,6 +21,7 @@ import getpass
 import hashlib
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -97,6 +99,13 @@ REQUESTERS = {
     "reviewer": ("planning", "plan_review", "reviewing"),
 }
 REVIEW_MODES = {"plan": ("planning", "plan_review"), "diff": ("reviewing",)}
+# plan_candidates in the config: two planners write a design each, to these briefs, and the plan reviewer picks one
+CANDIDATES = ("a", "b")
+BRIEFS = {
+    "a": "the smallest change that meets the issue.",
+    "b": "the fix a maintainer would design for the cause, even if it is larger, still inside the issue.",
+}
+PLANNER_FILE = re.compile(r"(?:candidates/[ab]/)?(?:design|plan)\.md")
 WRITER_STATES = {"test-writer": "testing", "implementer": "implementing"}
 
 ISSUE_SECTIONS = {
@@ -611,6 +620,12 @@ def next_step(status: Status) -> str:
         return closing_step(status)
     if papa_due(status):
         return "nothing for this case now: papa runs once for the session's batch, after its last case closes"
+    if state == "planning" and candidates_open(status):
+        return (
+            "start two planners together (spawn planner --candidate a, and --candidate b) and carry each one's "
+            "questions with its --candidate; when both are done, spawn reviewer --mode plan, which reviews both and "
+            f"picks one; then {RUN} pick {status['id']}"
+        )
     if auto(status) and gate_in(state) not in kept_gates(status):
         return AUTO_NEXT.get(state) or NEXT.get(state, "")
     return NEXT.get(state, "")
@@ -1131,21 +1146,22 @@ def require_clean(checkout: Path) -> None:
         die(f"uncommitted changes in the checkout:\n{dirty}")
 
 
-def generated_only(status: Status, name: str) -> bool:
-    """A file on the branch that only the pipeline writes: its own documents, and the app docs it committed from a
-    hardware run."""
+def generated_only(status: Status, name: str, app_docs: bool = True) -> bool:
+    """A file on the branch that only the pipeline writes: its own documents, and, with app_docs, the app docs it
+    committed from a hardware run."""
     docs = branch_docs(status)
-    return bool(docs and name.startswith(docs)) or (name == APP_DOCS and bool(status.get("app_docs")))
+    committed = app_docs and name == APP_DOCS and bool(status.get("app_docs"))
+    return bool(docs and name.startswith(docs)) or committed
 
 
-def covers(status: Status, checkout: Path, sha: str) -> bool:
+def covers(status: Status, checkout: Path, sha: str, app_docs: bool = True) -> bool:
     """A check of commit sha holds for the current commit: it is that commit, or later commits only add files the
-    pipeline generates."""
+    pipeline generates. Without app_docs, a later app docs commit counts as a change: a review must read it."""
     head = git(checkout, "rev-parse", "HEAD")
     if not sha or sha == head:
         return sha == head
     later = git(checkout, "diff", "--name-only", sha, head, check=False).splitlines()
-    return bool(later) and all(generated_only(status, name) for name in later)
+    return bool(later) and all(generated_only(status, name, app_docs) for name in later)
 
 
 def gates_ok(status: Status, checkout: Path) -> bool:
@@ -1454,6 +1470,12 @@ def cmd_status(args: argparse.Namespace) -> None:
     rounds = "  ".join(f"{name} {status['rounds'][name]}/{CONFIG['caps'][name]}" for name in ROUNDS)
     spawned = sum(1 for line in (case / "run.jsonl").read_text().splitlines() if '"event": "spawn"' in line)
     print(f"rounds: {rounds}\nagent calls: {spawned}/{CONFIG['caps']['agent_calls']}")
+    candidates = status.get("candidates") or {}
+    if candidates.get("pick"):
+        print(f"candidates: picked {candidates['pick']} ({candidates.get('approaches') or 'approaches not stated'})")
+    elif candidates:
+        counts = ", ".join(f"{name} {count}" for name, count in candidates["rounds"].items())
+        print(f"candidates: a and b, not picked yet; investigation rounds {counts}")
     records = sorted(budget_records(args.case), key=lambda record: -int(record.get("peak", 0)))
     if records:
         print(f"largest agent contexts (cap {CONTEXT['hard_cap'] // 1000}k tokens):")
@@ -1765,7 +1787,8 @@ def route_challenges(status: Status, reports: Iterable[str], target: str) -> Non
 
 def final_review_missing(case_id: str) -> str:
     """The commit at the head of a reviewed branch when no finished outside review has seen it: the last outside
-    review ran on an older commit, so the changes made since reach the developer unreviewed. '' when it has."""
+    review ran on an older commit, so the changes made since, the app docs hw-test committed included, reach the
+    developer unreviewed. '' when it has."""
     if not CONFIG.get("outside_review", True):
         return ""
     head, seen, started = git(checkout_dir(case_id), "rev-parse", "HEAD"), "", 0.0
@@ -1778,7 +1801,9 @@ def final_review_missing(case_id: str) -> str:
         for path in map(Path, existing(case_dir(case_id), "review/*-outside.md"))
         if path.stat().st_size > 0 and path.stat().st_mtime >= started
     ]
-    return "" if seen and written and covers(load_status(case_id), checkout_dir(case_id), seen) else head
+    return (
+        "" if seen and written and covers(load_status(case_id), checkout_dir(case_id), seen, app_docs=False) else head
+    )
 
 
 def outside_review_missing(case_id: str) -> str | None:
@@ -1817,6 +1842,14 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
         if (verdict in TRIAGE_PROCEED) != (target == "shaping"):
             go = "shaping" if verdict in TRIAGE_PROCEED else "rejected"
             die(f"the triage verdict is {verdict}: {RUN} advance {case_id} {go}")
+        if target == "rejected" and not status["rounds"]["triage"] and role_runs(case_id, "triager") < 2:
+            die(
+                f"the triager returned {verdict} without asking the investigator anything, and a case is rejected "
+                f"only after its round of questions. Continue the triager once ({RUN} spawn {case_id} triager --resume "
+                "<its agent id>) with the message spawn prints, followed by: 'You asked the investigator nothing. Ask "
+                "the questions that decide the verdict now (RESULT: needs-facts), then decide from the findings.' A "
+                "second verdict without questions is accepted."
+            )
         status["triage"] = {"verdict": verdict, "hash": file_hash(case / "triage.md"), "time": now()}
     if target == "planning":
         if current == "issue_ready":
@@ -1829,6 +1862,8 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                     )
                 status["verdict"] = "full"
                 log_event(case_id, event="auto", note="verdict not-agent-fit -> full: auto mode builds every case")
+            if CONFIG.get("plan_candidates") and "candidates" not in status and not (case / "design.md").is_file():
+                status["candidates"] = {"pick": "", "findings": {}, "rounds": dict.fromkeys(CANDIDATES, 0)}
         elif current in ("report_ready", "closed"):
             status["iteration"] += 1
             status["rounds"] = dict.fromkeys(ROUNDS, 0)
@@ -1842,6 +1877,11 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 mark_challenges(status, found, sent=True)
         status["schema"] = 2
     elif target == "plan_review":
+        if candidates_open(status):
+            die(
+                f"the reviewer has not picked one of the two candidate designs: {RUN} spawn {case_id} reviewer --mode "
+                f"plan, then {RUN} pick {case_id}"
+            )
         problems = planning_problems(case_id)
         if problems:
             die("the design is not ready for the developer:\n- " + "\n- ".join(problems))
@@ -2058,9 +2098,32 @@ def last_role_event(case_id: str, role: str) -> dict[str, Any] | None:
     return last
 
 
+def role_runs(case_id: str, role: str) -> int:
+    """How often the role was started or continued in this case."""
+    lines = (CASES / case_id / "run.jsonl").read_text().splitlines()
+    events = [json.loads(line) for line in lines]
+    return sum(1 for entry in events if entry.get("role") == role and entry.get("event") in ("spawn", "continue"))
+
+
 def cmd_count(args: argparse.Namespace) -> None:
     status = load_status(args.case)
     claim(status)
+    if args.name == "investigation" and candidates_open(status):
+        if args.candidate not in CANDIDATES:
+            die(f"two planners ask before the pick: {RUN} count {args.case} investigation --candidate a|b")
+        rounds, cap = status["candidates"]["rounds"], CONFIG["caps"]["investigation"]
+        if rounds[args.candidate] >= cap:
+            if auto(status):
+                die(
+                    f"cap reached: investigation {cap}/{cap} for candidate {args.candidate}. {AUTO_CAP['investigation']}"
+                )
+            die(f"cap reached: investigation {cap}/{cap} for candidate {args.candidate}. Stop and ask the developer.")
+        rounds[args.candidate] += 1
+        save_status(status)
+        print(f"{args.case}: investigation {rounds[args.candidate]}/{cap} for candidate {args.candidate}")
+        return
+    if args.candidate:
+        die("--candidate counts a candidate planner's investigation rounds, and only before the pick")
     asker = COUNT_ASKERS.get(args.name)
     if asker:
         last = last_role_event(args.case, asker)
@@ -2075,6 +2138,44 @@ def cmd_count(args: argparse.Namespace) -> None:
     print(f"{args.case}: {args.name} {status['rounds'][args.name]}/{CONFIG['caps'][args.name]}")
 
 
+def cmd_pick(args: argparse.Namespace) -> None:
+    """Make the candidate design that the plan review picked the case's design.md and plan.md."""
+    status, case = load_status(args.case), case_dir(args.case)
+    claim(status)
+    if status["state"] != "planning" or not candidates_open(status):
+        die("pick is for state planning, while two candidate designs wait for the plan review's pick")
+    reviews = [path for path in existing(case, "review/*-plan.md") if Path(path).stat().st_size]
+    text = Path(reviews[-1]).read_text() if reviews else ""
+    match = re.fullmatch(r"(?:candidate\s+)?([ab])\W*", header(text, "Pick").lower())
+    if not match:
+        die(
+            f"the plan review names no pick: continue the reviewer ({RUN} spawn {args.case} reviewer --mode plan "
+            '--resume <its id>) with: \'Write the Pick, Approaches and Reason lines that "Two candidates" in your '
+            "role file asks for.'"
+        )
+    pick = match.group(1)
+    unwritten = [name for name in ("design.md", "plan.md") if not (case / "candidates" / pick / name).is_file()]
+    if unwritten:
+        die(f"candidate {pick} has no {' and '.join(unwritten)}")
+    for name in ("design.md", "plan.md"):
+        shutil.copy2(case / "candidates" / pick / name, case / name)
+    approaches = header(text, "Approaches").lower()
+    status["candidates"].update(pick=pick, approaches=approaches, review=Path(reviews[-1]).name)
+    save_status(status)
+    log_event(args.case, event="pick", candidate=pick, approaches=approaches, review=reviews[-1])
+    planners = [
+        record
+        for record in budget_records(args.case)
+        if record.get("role") == "planner" and record.get("candidate") == pick
+    ]
+    agent = max(planners, key=lambda record: str(record.get("time") or ""), default={}).get("agent", "<its id>")
+    print(
+        f"{args.case}: picked candidate {pick} ({approaches or 'approaches not stated'}); its design.md and plan.md "
+        f"are now the case's. If the review has must-address or respond-or-justify findings on candidate {pick}, "
+        f"continue its planner ({RUN} spawn {args.case} planner --resume {agent}) to answer them once."
+    )
+
+
 def cmd_log(args: argparse.Namespace) -> None:
     status = load_status(args.case)
     if claim(status):
@@ -2085,6 +2186,8 @@ def cmd_log(args: argparse.Namespace) -> None:
         fields["agent"] = args.agent
     if record:
         fields.update(tokens=record.get("peak"), calls=record.get("calls"), model=record.get("model"))
+        if record.get("candidate"):
+            fields["candidate"] = record["candidate"]
         print(
             f"{args.role} {args.agent}: {int(record.get('peak', 0)) // 1000}k tokens of context at its largest, "
             f"{record.get('calls')} tool calls, model {record.get('model') or '?'}"
@@ -2471,7 +2574,7 @@ for module in @COMMANDS@; do
   if [ -n "$h" ]; then say "busy: process $h holds the board"; exit 75; fi
   say "docs $module"
   rm -f "$R/app-docs.md"
-  timeout -k 30 @DOCS_TIMEOUT@ "$V/bin/python" -m docs.bin.generate-command-docs "ttexalens/cli_commands/$module.py" \
+  COLUMNS=@DOCS_COLUMNS@ timeout -k 30 @DOCS_TIMEOUT@ "$V/bin/python" -m docs.bin.generate-command-docs "ttexalens/cli_commands/$module.py" \
     "$R/app-docs.md" > "$R/docs.log" 2>&1
   rc=$?
   tail -20 "$R/docs.log"
@@ -2995,6 +3098,8 @@ def board_execute(
         "TESTS": " ".join(run.names),
         "COMMANDS": " ".join(commands),
         "DOCS_TIMEOUT": str(docs_timeout),
+        # Over ssh there is no terminal, and rich would lay out tables for 80 columns.
+        "DOCS_COLUMNS": str(int(HW.get("docs_columns", 160))),
         "RED_SHA": run.red_sha,
         "RED_NOCS": " ".join(str(noc) for noc in red_nocs),
         "RED_TESTS": " ".join(shlex.quote(part) for part in run.red_tests),
@@ -3946,13 +4051,16 @@ def pr_inputs(status: Status) -> str:
 
 
 def pr_description(status: Status) -> str:
-    """The pull request: the issue it closes, the decisions, the changes, the sources and the verification."""
+    """The pull request: the issue it closes, the must-address findings left open, the decisions, the changes, the
+    sources and the verification."""
     case = CASES / status["id"]
     title, _, rest = (case / "pr-text.md").read_text().strip().partition("\n")
     found = sections(rest)
     parts = [title, ""]
     if issue_number(status):
         parts += [f"Closes #{issue_number(status)}", ""]
+    if found.get("Open findings", "").strip():
+        parts += ["## Open findings", "", found["Open findings"].strip(), ""]
     public, _ = public_decisions(status)
     written = found.get("Decisions", "").strip()
     parts += ["## Decisions", "", written or decisions_markdown(public) or "None: nothing needed a decision.", ""]
@@ -4408,8 +4516,8 @@ def cmd_papa_apply(args: argparse.Namespace) -> None:
 
 
 def pr_text_counted(text: str) -> str:
-    """pr-text.md without Sources and Decisions, which do not count toward pr_words."""
-    return re.sub(r"^## (?:Sources|Decisions)\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
+    """pr-text.md without Open findings, Sources and Decisions, which do not count toward pr_words."""
+    return re.sub(r"^## (?:Open findings|Sources|Decisions)\n.*?(?=^## |\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
 
 
 def assemble_pr(status: Status, written_decisions: bool = True) -> None:
@@ -4640,9 +4748,29 @@ def written(case: Path, *patterns: str) -> list[str]:
     return [path for path in existing(case, *patterns) if Path(path).stat().st_size]
 
 
-def findings_index(case: Path) -> list[str]:
-    """Write findings/INDEX.md, one entry per findings file, so that a role opens only the ones it needs."""
-    files = [path for path in sorted((case / "findings").glob("[0-9]*.md")) if path.stat().st_size]
+def candidates_open(status: Status) -> bool:
+    """Whether two candidate designs are being written and the plan reviewer has not picked one yet."""
+    return bool(status.get("candidates")) and not status["candidates"].get("pick")
+
+
+def other_candidate(candidate: str) -> str:
+    return CANDIDATES[1] if candidate == CANDIDATES[0] else CANDIDATES[0]
+
+
+def finding_owners(case: Path) -> dict[str, str]:
+    """Findings file name -> the candidate whose planner asked for it, for findings asked before the pick."""
+    return (read_status(case / "status.json").get("candidates") or {}).get("findings") or {}
+
+
+def findings_index(case: Path, candidate: str = "") -> list[str]:
+    """Write findings/INDEX.md, one entry per findings file, so that a role opens only the ones it needs. A candidate
+    planner's index, INDEX-<candidate>.md, leaves out the findings that the other candidate's questions produced."""
+    owners = finding_owners(case) if candidate else {}
+    files = [
+        path
+        for path in sorted((case / "findings").glob("[0-9]*.md"))
+        if path.stat().st_size and owners.get(path.name, candidate) == candidate
+    ]
     if not files:
         return []
     lines = ["# Findings index", "", "Open a findings file only when you need its evidence.", ""]
@@ -4655,17 +4783,18 @@ def findings_index(case: Path) -> list[str]:
             f"  Question: {re.sub(r'^Finding:[ ]*', '', question)[:200]}",
             f"  Answer: {answer[:400]}",
         ]
-    index = case / "findings" / "INDEX.md"
+    index = case / "findings" / (f"INDEX-{candidate}.md" if candidate else "INDEX.md")
     index.write_text("\n".join(lines) + "\n")
     return [str(index)]
 
 
-def last_event_time(case: Path, role: str) -> float:
+def last_event_time(case: Path, role: str, candidate: str = "") -> float:
     last = 0.0
     for line in (case / "run.jsonl").read_text().splitlines():
         entry = json.loads(line)
         if entry.get("role") == role and entry.get("event") in ("spawn", "continue", "return"):
-            last = datetime.datetime.fromisoformat(entry["time"]).timestamp()
+            if not candidate or entry.get("candidate") == candidate:
+                last = datetime.datetime.fromisoformat(entry["time"]).timestamp()
     return last
 
 
@@ -4679,18 +4808,36 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
             return f"the {args.asker} cannot ask the investigator while the case is in {state}"
         if args.after and not (inside(Path(args.after), case / "findings") and Path(args.after).is_file()):
             return "--after names the findings file of the partial answer that this question continues"
+        if args.candidate and (args.asker != "planner" or not candidates_open(status)):
+            return "--candidate names the candidate planner that asked, and only before the pick"
+        if args.asker == "planner" and candidates_open(status) and args.candidate not in CANDIDATES:
+            return "two planners ask before the pick: --candidate a or b, the candidate of the planner that asked"
     elif role == "triager":
         if state != "triage":
             return f"the triager works only in state triage; the case is in {state}"
     elif role == "planner":
         if state != "planning":
             return f"the planner works only in state planning; the case is in {state}"
+        pick = (status.get("candidates") or {}).get("pick")
+        resumed = str((budget_record(args.resume) or {}).get("candidate") or "") if args.resume else ""
+        if candidates_open(status):
+            if args.candidate not in CANDIDATES:
+                return "two planners write candidate designs before the pick: --candidate a, and --candidate b"
+            if args.resume and resumed != args.candidate:
+                return f"{args.resume} is not the planner of candidate {args.candidate}"
+        elif args.candidate:
+            return "--candidate is only for the two planners before the pick: continue the planner without it"
+        elif args.resume and pick and resumed and resumed != pick:
+            return f"that planner's design was not picked: continue the planner of candidate {pick}"
     elif role == "reviewer":
         if args.mode not in REVIEW_MODES or state not in REVIEW_MODES[args.mode]:
             return f"reviewer modes and states: {REVIEW_MODES}; the case is in {state}"
         if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
             return "--after names the unfinished review file that this review continues"
-        unwritten = [name for name in ("design.md", "plan.md") if not (case / name).is_file()]
+        documents: tuple[str, ...] = ("design.md", "plan.md")
+        if candidates_open(status):
+            documents = tuple(f"candidates/{candidate}/{name}" for candidate in CANDIDATES for name in documents)
+        unwritten = [name for name in documents if not (case / name).is_file()]
         if args.mode == "plan" and unwritten:
             return f"the planner has not written {' and '.join(unwritten)}: continue the planner to write it first"
     elif role == "outside-reviewer":
@@ -4835,12 +4982,30 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
         )
         return True
     elif tokens is not None and tokens < CONTEXT["continue_under"] and earlier.get("state") == "ok":
-        since = last_event_time(case, role)
+        candidate = str(earlier.get("candidate") or "") if role == "planner" else ""
+        since = last_event_time(case, role, candidate)
         fresh = existing(
             case, "findings/[0-9]*.md", "review/*.md", "feedback/*.md", *(REPORTS if role == "planner" else ())
         )
-        fresh = [name for name in fresh if Path(name).stat().st_mtime > since and Path(name).stat().st_size > 0]
-        log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume)
+        owners = finding_owners(case) if candidate else {}
+        fresh = [
+            name
+            for name in fresh
+            if Path(name).stat().st_mtime > since
+            and Path(name).stat().st_size > 0
+            and owners.get(Path(name).name, candidate) == candidate
+        ]
+        log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume, candidate=candidate)
+        rounds = status["rounds"]["investigation"]
+        if candidates_open(status) and candidate:
+            rounds = status["candidates"]["rounds"][candidate]
+        picked = ""
+        if candidate and (status.get("candidates") or {}).get("pick") == candidate:
+            picked = (
+                f"\nThe plan reviewer picked your design, candidate {candidate}: it is now {case / 'design.md'} and "
+                f"{case / 'plan.md'}. Revise those; your candidate files stay as they are. Answer only the review's "
+                f"findings on candidate {candidate}."
+            )
         print(
             f"continue: {args.resume}   (it holds {tokens // 1000}k tokens of context, under the limit of "
             f"{CONTEXT['continue_under'] // 1000}k)\nmessage:\n"
@@ -4848,10 +5013,11 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
             + "New files for you:\n"
             + "\n".join(f"  {name}" for name in fresh)
             + (
-                f"\nInvestigation rounds used: {status['rounds']['investigation']} of {CONFIG['caps']['investigation']}"
+                f"\nInvestigation rounds used: {rounds} of {CONFIG['caps']['investigation']}"
                 if role == "planner"
                 else ""
             )
+            + picked
         )
         return True
     else:
@@ -4913,6 +5079,10 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         )
         target.touch()
         output = str(target)
+        if args.candidate:
+            status["candidates"]["findings"][target.name] = args.candidate
+            save_status(status)
+            meta["candidate"] = args.candidate
         pin = tt_metal_pin(status)
         lines += [
             f"Asked by: {args.asker}",
@@ -4925,6 +5095,28 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             ),
         ]
         reads = [args.after] if args.after else []
+        other = findings_index(case, other_candidate(args.candidate)) if args.candidate else []
+        if other:
+            lines.append(
+                f"Another planner asks its own questions about this issue, and its findings so far are in {other[0]}. "
+                "If one of them already answers your question, write your findings file from it: its answer and "
+                "sources, under your own question, without the question it answered. Otherwise investigate as usual."
+            )
+    elif role == "planner" and args.candidate:
+        documents = case / "candidates" / args.candidate
+        documents.mkdir(parents=True, exist_ok=True)
+        lines += [
+            repository,
+            f"Candidate: {args.candidate}",
+            f"Brief: {BRIEFS[args.candidate]} Another planner writes a second design to another brief, and the plan "
+            "reviewer picks one of the two. Design to your brief.",
+            f"Investigation rounds used: {status['candidates']['rounds'][args.candidate]} of "
+            f"{CONFIG['caps']['investigation']}",
+        ]
+        reads = existing(case, "issue.md", "issue.notes.md", "triage.md") + findings_index(case, args.candidate)
+        reads += [str(documents / name) for name in ("design.md", "plan.md") if (documents / name).is_file()]
+        output = f"{documents / 'design.md'} and {documents / 'plan.md'}"
+        meta["candidate"] = args.candidate
     elif role == "planner":
         lines += [
             repository,
@@ -4955,7 +5147,18 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         target.touch()
         output = str(target)
         lines += [f"Mode: {args.mode}"]
-        if args.mode == "plan":
+        if args.mode == "plan" and candidates_open(status):
+            shown = random.sample(CANDIDATES, len(CANDIDATES))
+            meta["order"] = "".join(shown)
+            lines += [
+                repository,
+                "Two candidate designs, a and b: review both and pick one, as 'Two candidates' in your role file says.",
+            ]
+            reads = existing(
+                case, "issue.md", *(f"candidates/{c}/{name}" for c in shown for name in ("design.md", "plan.md"))
+            )
+            reads += findings_index(case) + existing(case, "feedback/*.md")
+        elif args.mode == "plan":
             lines += [repository]
             reads = existing(case, "issue.md", "design.md", "plan.md") + findings_index(case)
             reads += existing(case, "feedback/*.md")
@@ -5006,7 +5209,8 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         report = case / ("tests.md" if role == "test-writer" else "impl-report.md")
         output = str(report)
         lines += [repository]
-        reads = existing(case, "plan.md", "design.md", "issue.md")
+        order = ("issue.md", "plan.md", "design.md") if role == "test-writer" else ("plan.md", "design.md", "issue.md")
+        reads = existing(case, *order)
         red = status.get("red") or {}
         if role == "test-writer" and red_problems(status, checkout_dir(args.case)) and red.get("summary"):
             reads.append(str(red["summary"]))
@@ -5301,7 +5505,9 @@ def case_accounting(status: Status) -> dict[str, Any]:
         return {}
     closed = status["state"] == "closed"
     start, end = events[0]["t"], (events[-1]["t"] if closed else time.time())
-    pauses = event_pauses([(event["t"], event) for event in events], PAUSE_GAP, None if closed else end)
+    pauses = event_pauses(
+        [(event["t"], event) for event in events], PAUSE_GAP, None if closed else end, agent_activity(status["id"])
+    )
     if pauses and not closed and pauses[-1][1] == end:
         end = pauses.pop()[0]  # an open case that waits: its time ends with its last event
     waiting = sum(stop - begin for begin, stop in pauses)
@@ -5406,19 +5612,59 @@ LONGEST = 3 * 3600
 PAUSE_GAP = 10 * 60
 
 
+def transcript_times(path: Path) -> list[float]:
+    """The times of a transcript's entries."""
+    times: list[float] = []
+    try:
+        stream = path.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return times
+    with stream:
+        for line in stream:
+            try:
+                when = parse_time(json.loads(line).get("timestamp"))
+            except (ValueError, AttributeError):
+                continue
+            if when is not None:
+                times.append(when)
+    return times
+
+
+def agent_activity(case_id: str) -> dict[str, list[float]]:
+    """The times of the entries in the transcripts of a case's agents, sorted, by role."""
+    activity: dict[str, list[float]] = {}
+    for record in budget_records(case_id):
+        path = agent_transcript_path(record)
+        if path:
+            activity.setdefault(str(record.get("role") or ""), []).extend(transcript_times(path))
+    return {role: sorted(times) for role, times in activity.items()}
+
+
 def event_pauses(
-    events: list[tuple[float, dict[str, Any]]], gap: float, until: float | None = None
+    events: list[tuple[float, dict[str, Any]]],
+    gap: float,
+    until: float | None = None,
+    activity: dict[str, list[float]] | None = None,
 ) -> list[tuple[float, float]]:
     """The pauses among a case's events, (start, end): gaps of at least `gap` seconds while no agent and no build,
-    hardware or triage run was going on. With `until`, the time from the last event to it can be one too."""
+    hardware or triage run was going on. With `until`, the time from the last event to it can be one too.
+    An agent that started and has not returned runs until the last entry since its start in the transcripts of its
+    role (`activity`, from agent_activity), so one stopped with its session ends there; without an entry, as a
+    build or hardware run without its end, it runs for at most LONGEST."""
     agents: dict[str, list[float]] = {}
     running: dict[str, float] = {}
     found: list[tuple[float, float]] = []
     previous: float | None = None
+
+    def agent_end(role: str, start: float, moment: float) -> float:
+        times = (activity or {}).get(role) or []
+        last = bisect.bisect_right(times, min(moment, start + LONGEST)) - 1
+        return times[last] if last >= 0 and times[last] >= start else start + LONGEST
+
     for moment, event in [*events, *([(until, {})] if until is not None else [])]:
         if previous is not None:
-            busy = [start for starts in agents.values() for start in starts] + list(running.values())
-            idle = max([previous, *(start + LONGEST for start in busy)])
+            ends = [agent_end(role, start, moment) for role, starts in agents.items() for start in starts]
+            idle = max([previous, *ends, *(start + LONGEST for start in running.values())])
             if moment - idle >= gap:
                 found.append((idle, moment))
         kind, role = str(event.get("event")), str(event.get("role") or "")
@@ -5470,7 +5716,7 @@ def cmd_timeline(args: argparse.Namespace) -> None:
         for event in map(json.loads, filter(str.strip, lines))
         if (moment := parse_time(event.get("time"))) is not None
     ]
-    pauses = event_pauses(timed, args.gap * 60)
+    pauses = event_pauses(timed, args.gap * 60, activity=agent_activity(args.case))
     ends = {end: start for start, end in pauses}
 
     def stamp(seconds: float) -> str:
@@ -5544,6 +5790,17 @@ def transcript_case(path: Path) -> str:
     return match.group(1) if match and (CASES / match.group(1) / "status.json").is_file() else ""
 
 
+def transcript_candidate(path: Path) -> str:
+    """The candidate a planner's task prompt names, or ''."""
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(20000).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    match = re.search(r"Candidate: ([ab])\b", head)
+    return match.group(1) if match else ""
+
+
 def budget_record(agent: str) -> dict[str, Any] | None:
     path = BUDGET / f"{agent_name(agent)}.json"
     try:
@@ -5569,6 +5826,8 @@ def budget_update(role: str, event: dict[str, Any]) -> dict[str, Any]:
         if tokens:
             record.update(tokens=tokens, peak=max(int(record["peak"]), tokens), model=model or record["model"])
         record["case"] = record["case"] or transcript_case(transcript)
+        if role == "planner":
+            record["candidate"] = record.get("candidate") or transcript_candidate(transcript)
         record["transcript"] = str(transcript)
     if record["tokens"] >= CONTEXT["stop_at"]:
         record["state"] = "stop"
@@ -5664,9 +5923,15 @@ def guard_write(role: str, path: Path) -> str | None:
             return "the triager writes only triage.md in the case directory"
         return None if status["state"] == "triage" else f"triage.md is frozen while the case is in {status['state']}"
     if role == "planner":
-        if kind != "case" or name not in ("design.md", "plan.md"):
-            return "the planner writes only design.md and plan.md in the case directory"
-        return None if status["state"] == "planning" else f"{name} is frozen while the case is in {status['state']}"
+        if kind != "case" or not PLANNER_FILE.fullmatch(name):
+            return "the planner writes only design.md and plan.md in the case directory, or in its candidate's"
+        if status["state"] != "planning":
+            return f"{name} is frozen while the case is in {status['state']}"
+        if name.startswith("candidates/") != candidates_open(status):
+            if candidates_open(status):
+                return "before the pick each planner writes only candidates/<its candidate>/design.md and plan.md"
+            return "the candidate designs are frozen after the pick: revise design.md and plan.md"
+        return None
     if status["state"] != WRITER_STATES[role] or not approval_valid(status, "plan"):
         return f"the {role} works only in state {WRITER_STATES[role]} with an approved plan; the case is in {status['state']}"
     report = "tests.md" if role == "test-writer" else "impl-report.md"
@@ -5700,7 +5965,7 @@ def rewrite_reason(role: str, tool: str, path: Path, text: str) -> str | None:
     located = case_of(path)
     if role != "planner" or tool != "Write" or not located or located[0] != "case":
         return None
-    if located[2].as_posix() not in ("design.md", "plan.md"):
+    if not PLANNER_FILE.fullmatch(located[2].as_posix()):
         return None
     try:
         old = path.read_text().split()
@@ -5710,7 +5975,7 @@ def rewrite_reason(role: str, tool: str, path: Path, text: str) -> str | None:
         return None
     return (
         f"this Write keeps most of {path.name}. Change only the parts that differ, each with Edit, and keep the rest "
-        "word for word (rule 8). Write the whole file only when the new version replaces most of it."
+        "word for word (rule 5). Write the whole file only when the new version replaces most of it."
     )
 
 
@@ -5718,6 +5983,8 @@ def size_reason(role: str, path: Path, text: str) -> str | None:
     """Documents that other roles and the developer read have a size limit, checked when they are written."""
     located = case_of(path)
     name = located[2].as_posix() if located and located[0] == "case" else ""
+    if role == "planner" and PLANNER_FILE.fullmatch(name):
+        name = Path(name).name
     if role == "investigator" and name.startswith("findings/"):
         problems = size_problems("the findings file", text, LIMITS["findings_words"])
         advice = "Keep the answer and the evidence that carries it, and name the rest under 'Unknown' as not checked."
@@ -6046,6 +6313,33 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
 OUTSIDE_VISIBLE = re.compile(r"issue\.md|review/\d+-outside\.md|review/\d+-diff\.patch|review/\d+-decisions\.md")
 
 
+def candidate_reason(role: str, candidate: str, path: Path, write: bool) -> str | None:
+    """Before the pick each candidate planner sees only its own design and the findings its own questions produced.
+    After it, a planner of the candidate that was not picked writes nothing."""
+    located = case_of(path)
+    if role != "planner" or not located or located[0] != "case":
+        return None
+    if not (CASES / located[1] / "status.json").is_file():
+        return None
+    candidates = read_status(CASES / located[1] / "status.json").get("candidates") or {}
+    if not candidates:
+        return None
+    pick, name = candidates.get("pick"), located[2].as_posix()
+    if pick:
+        if write and candidate and candidate != pick:
+            return f"the plan reviewer picked the design of candidate {pick}, not yours: you have nothing more to write"
+        return None
+    if candidate not in CANDIDATES:
+        return "before the pick each planner is started with --candidate a or b"
+    other = other_candidate(candidate)
+    owner = (candidates.get("findings") or {}).get(located[2].name) if name.startswith("findings/") else None
+    if name.startswith(f"candidates/{other}/") or name in (f"findings/INDEX-{other}.md", "findings/INDEX.md"):
+        owner = other
+    if owner == other:
+        return "before the pick each planner works on its own: the other candidate's design and findings are closed"
+    return None
+
+
 def guard_outside(role: str, path: Path) -> str | None:
     """The outside reviewer sees what a maintainer sees: the issue, the diff and the code, nothing the roles wrote."""
     if role != "outside-reviewer" or not inside(path, HOME):
@@ -6236,7 +6530,7 @@ def cmd_guard(args: argparse.Namespace) -> None:
     except ValueError:
         return
     tool, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
-    own = ""
+    own, candidate = "", ""
     if event.get("hook_event_name") == "PostToolUse":
         if args.role == "investigator" and "glean" in tool.lower():
             transcript = agent_transcript(event)
@@ -6252,6 +6546,7 @@ def cmd_guard(args: argparse.Namespace) -> None:
     else:
         record = budget_update(args.role, event)
         own, reason = str(record.get("case") or ""), budget_reason(args.role, tool, tool_input, record)
+        candidate = str(record.get("candidate") or "")
     if reason or args.role == "orchestrator":
         pass
     elif tool == "Bash":
@@ -6260,6 +6555,7 @@ def cmd_guard(args: argparse.Namespace) -> None:
         path = Path(tool_input.get("file_path") or tool_input.get("notebook_path") or "/")
         text = written_text(tool, tool_input, path)
         reason = foreign_case(args.role, own, path) or guard_write(args.role, path)
+        reason = reason or candidate_reason(args.role, candidate, path, write=True)
         reason = reason or rewrite_reason(args.role, tool, path, text) or size_reason(args.role, path, text)
     elif tool in ("Read", "Grep", "Glob"):
         target = tool_input.get("file_path") or tool_input.get("path")
@@ -6268,6 +6564,7 @@ def cmd_guard(args: argparse.Namespace) -> None:
             target = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
         reason = foreign_case(args.role, own, Path(target or REPO)) or guard_read(args.role, Path(target or REPO))
         reason = reason or guard_outside(args.role, Path(target or REPO))
+        reason = reason or candidate_reason(args.role, candidate, Path(target or REPO), write=False)
         reason = reason or (read_reason(tool_input) if tool == "Read" else None)
     elif "glean" in tool.lower() and tool.endswith("read_document"):
         issue = issue_number(load_status(own)) if own and (CASES / own / "status.json").is_file() else ""
@@ -6334,6 +6631,8 @@ def main() -> None:
     sub.add_argument("files", nargs="*")
     sub = command("count", cmd_count, "case", help="count one more round of a capped loop")
     sub.add_argument("name", choices=("triage", "investigation", "test_retries", "fixes", "red"))
+    sub.add_argument("--candidate", choices=CANDIDATES, help="before the pick: the candidate planner that asked")
+    command("pick", cmd_pick, "case", help="make the candidate design that the plan review picked the case's design")
     sub = command("log", cmd_log, "case", "role", "event", help="append an event to run.jsonl")
     sub.add_argument("--note")
     sub.add_argument("--agent", help="agent id, to record how large its context got")
@@ -6372,6 +6671,9 @@ def main() -> None:
     sub.add_argument("--slug", default="question")
     sub.add_argument("--resume", help="agent id of the same role's earlier run: continue it if its context is small")
     sub.add_argument("--after", help="the partial findings or review file that this run continues")
+    sub.add_argument(
+        "--candidate", choices=CANDIDATES, help="before the pick: a candidate planner, or the one that asks"
+    )
     sub = command("deltas", cmd_deltas, "case", help="write what the developer changed, for papa")
     sub.add_argument("--final", help="ref in the working repository that holds the final code")
     sub = command("papa", cmd_papa, help="prepare a papa run over closed cases and print its task prompt")

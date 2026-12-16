@@ -58,5 +58,33 @@ class OrchestratorModelTest(unittest.TestCase):
         )
 
 
+def at(day: int, hour: int, minute: int) -> float:
+    return pipeline.parse_time(f"2026-12-{day:02d}T{hour:02d}:{minute:02d}:00+00:00") or 0.0
+
+
+class StoppedAgentTest(unittest.TestCase):
+    """An agent stopped with its session counts as running until its last transcript entry, not for three hours."""
+
+    events = [
+        (at(15, 15, 32), {"event": "spawn", "role": "planner"}),
+        (at(16, 12, 11), {"event": "continue", "role": "planner"}),
+        (at(16, 12, 22), {"event": "return", "role": "planner"}),
+    ]
+
+    def test_a_stopped_agent_runs_until_its_last_entry(self) -> None:
+        activity = {"planner": [at(15, 15, 33), at(15, 15, 36), at(16, 12, 12), at(16, 12, 21)]}
+        pauses = pipeline.event_pauses(self.events, pipeline.PAUSE_GAP, activity=activity)
+        self.assertEqual(pauses, [(at(15, 15, 36), at(16, 12, 11))])
+
+    def test_without_a_transcript_the_agent_runs_for_at_most_three_hours(self) -> None:
+        pauses = pipeline.event_pauses(self.events, pipeline.PAUSE_GAP)
+        self.assertEqual(pauses, [(at(15, 18, 32), at(16, 12, 11))])
+
+    def test_an_agent_that_keeps_writing_entries_is_not_paused(self) -> None:
+        events = [(at(15, 10, 0), {"event": "spawn", "role": "planner"})]
+        activity = {"planner": [at(15, 10, minute) for minute in range(1, 40)]}
+        self.assertEqual(pipeline.event_pauses(events, pipeline.PAUSE_GAP, at(15, 10, 40), activity), [])
+
+
 if __name__ == "__main__":
     unittest.main()

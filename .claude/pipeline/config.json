@@ -14,6 +14,7 @@
   "mirror_branch": true,
   "auto_stop_limit": 6,
   "outside_review": true,
+  "plan_candidates": true,
   "ci": {"enabled": true, "poll_seconds": 120, "start_minutes": 30, "timeout_minutes": 360},
   "pr_footer": "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
   "caps": {
@@ -42,6 +43,7 @@
     "reset": "tt-smi -r",
     "docs_target": "wormhole",
     "docs_timeout": 1800,
+    "docs_columns": 160,
     "quasar_hosts": "^tensix-l-\\d+$",
     "quasar_changes": "(?i)quasar|rocket",
     "quasar": {
@@ -113,14 +115,14 @@
     "@tenstorrent\\.com"
   ],
   "word_limits": {
-    ".claude/agents/implementer.md": 1650,
-    ".claude/agents/investigator.md": 1250,
-    ".claude/agents/outside-reviewer.md": 950,
-    ".claude/agents/papa.md": 1200,
-    ".claude/agents/planner.md": 3100,
-    ".claude/agents/reviewer.md": 2250,
-    ".claude/agents/test-writer.md": 2150,
-    ".claude/agents/triager.md": 850,
-    ".claude/skills/resolve-issue/SKILL.md": 5300
+    ".claude/agents/implementer.md": 1466,
+    ".claude/agents/investigator.md": 1249,
+    ".claude/agents/outside-reviewer.md": 981,
+    ".claude/agents/papa.md": 1155,
+    ".claude/agents/planner.md": 2544,
+    ".claude/agents/reviewer.md": 1746,
+    ".claude/agents/test-writer.md": 2054,
+    ".claude/agents/triager.md": 775,
+    ".claude/skills/resolve-issue/SKILL.md": 5202
   }
 }

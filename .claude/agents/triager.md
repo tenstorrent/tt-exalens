@@ -32,7 +32,7 @@ To ask, end with `RESULT: needs-facts` and at most four questions, in one round.
 
 - Does the code at the base commit still do what the report describes? Name the command, function or file the report points at.
 - Was it changed or fixed between the report and the base commit? Give the report's date. The investigator sees the history up to the base commit only, never later commits, other branches or pull requests, so do not ask about those: nobody can answer them.
-- Can the condition the report needs occur on a supported system: the device, configuration or input it names? The answer goes into the Reason and does not change the verdict. Why: a bug that no supported system can reach changes what the fix should be.
+- Can the condition the report needs occur on a supported system: the device, configuration or input it names? The answer goes into the Reason and does not change the verdict.
 
 A request needs no questions unless you cannot tell whether it reports wrong behaviour or asks for new behaviour.
 
