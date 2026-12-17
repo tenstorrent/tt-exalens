@@ -150,6 +150,29 @@ class RiscDebug:
         pass
 
     @abstractmethod
+    def read_csr(self, csr_index: int) -> int:
+        """
+        Read a control and status register (CSR) through the debug interface.
+        Raises TTException if the core has no CSRs or the debugger cannot reach this one.
+        Args:
+            csr_index (int): CSR number, 0 to 0xFFF.
+        Returns:
+            int: Value of the CSR.
+        """
+        pass
+
+    @abstractmethod
+    def write_csr(self, csr_index: int, value: int) -> None:
+        """
+        Write a control and status register (CSR) through the debug interface.
+        Raises TTException if the core has no CSRs or the debugger cannot reach this one.
+        Args:
+            csr_index (int): CSR number, 0 to 0xFFF.
+            value (int): Value to write to the CSR.
+        """
+        pass
+
+    @abstractmethod
     def get_pc(self) -> int:
         """
         Get PC through debug bus if available,
@@ -162,9 +185,13 @@ class RiscDebug:
         if value < 0 or value > 0xFFFFFFFF:
             raise ValueError(f"Value out of bounds: value=0x{value:08x}. Value must fit within 32 bits.")
 
-    def _validate_safe_access(self, address: int, size_bytes: int) -> None:
-        """Safety validations to be added. tt-exalens:#913"""
-        pass
+    def _validate_csr_index(self, csr_index: int) -> None:
+        """Validate that a CSR number fits in the standard RISC-V ISA 12-bit CSR address space."""
+        if not 0 <= csr_index <= 0xFFF:
+            raise ValueError(f"Invalid CSR number {csr_index:#x}. Must be between 0 and 0xfff.")
+
+    def _validate_safe_access(self, address: int, size_bytes: int, is_write: bool = False) -> None:
+        self.risc_info.memory_map.validate_private_access(self.risc_location.location, address, size_bytes, is_write)
 
     def _read_word_debug(self, read_word: Callable[[int], int]) -> Callable[[int], int]:
         def read_word_debug(address: int) -> int:
@@ -208,7 +235,7 @@ class RiscDebug:
             write_word = self._write_word_debug(write_word)
         safe_mode = safe_mode if safe_mode is not None else self.context.safe_mode
         if safe_mode:
-            self._validate_safe_access(address, len(data))
+            self._validate_safe_access(address, len(data), is_write=True)
         util.write_bytes_by_words(address, data, read_word, write_word)
 
     def _read_memory(self, address: int, safe_mode: bool | None = None) -> int:

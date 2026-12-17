@@ -2,6 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# Debug interface of the baby RISC-V cores:
+# https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/BabyRISCV/DebugInterface.md
+
+from ttexalens.exceptions import TTException
 from ttexalens.hardware.baby_risc_debug import BabyRiscDebug
 from ttexalens.hardware.baby_risc_info import BabyRiscInfo
 
@@ -9,6 +13,13 @@ from ttexalens.hardware.baby_risc_info import BabyRiscInfo
 class WormholeBabyRiscDebug(BabyRiscDebug):
     def __init__(self, risc_info: BabyRiscInfo, enable_asserts: bool | None = None):
         super().__init__(risc_info, enable_asserts=enable_asserts)
+
+    # Wormhole RISC cores implement RV32IM without CSRs, and their debug module has no CSR commands.
+    def read_csr(self, csr_index: int) -> int:
+        raise TTException(f"Cannot read CSR 0x{csr_index:03x}: Wormhole {self.risc_info.risc_name} has no CSRs.")
+
+    def write_csr(self, csr_index: int, value: int) -> None:
+        raise TTException(f"Cannot write CSR 0x{csr_index:03x}: Wormhole {self.risc_info.risc_name} has no CSRs.")
 
     def cont(self):
         # If this is functional worker core, we need to disable branch prediction as a hardware workaround
