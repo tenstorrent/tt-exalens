@@ -1678,6 +1678,23 @@ class TestARC(unittest.TestCase):
         ret_from_id = lib.read_firmware_telemetry_entry(self.device.id, tag_id)
         self.assertEqual(ret_from_name, ret_from_id)
 
+    def test_read_firmware_telemetry_entry_unavailable_tag(self):
+        """Test that every UMD telemetry tag either reads or raises TTException, depending on firmware support"""
+
+        if not self.device.is_wormhole() and not self.device.is_blackhole():
+            self.skipTest("Firmware telemetry is not supported for this architecture")
+
+        if self.device.firmware_version < CUTOFF_FIRMWARE_VERSION:
+            self.skipTest(f"Firmware telemetry is not supported for firmware version {self.device.firmware_version}")
+
+        for tag_name, tag_id in self.device.firmware_telemetry.telemetry_tags.items():
+            with self.subTest(tag_name=tag_name):
+                if self.device.is_firmware_telemetry_entry_available(None, tag_id):
+                    lib.read_firmware_telemetry_entry(self.device.id, tag_id)
+                else:
+                    with self.assertRaisesRegex(TTException, "is not available"):
+                        lib.read_firmware_telemetry_entry(self.device.id, tag_name)
+
     def test_load_arc_fw(self):
 
         if self.device.is_blackhole():

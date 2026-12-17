@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2024 Tenstorrent AI ULC
 
 # SPDX-License-Identifier: Apache-2.0
-from functools import cache
+from functools import cache, cached_property
 from ttexalens.context import Context, NocId
 from ttexalens.coordinate import OnChipCoordinate
 from ttexalens.hardware.noc_block import NocBlock
@@ -15,6 +15,7 @@ from ttexalens.hardware.wormhole.tensix_register_description import (
 from ttexalens.hardware.wormhole.arc_block import WormholeArcBlock
 from ttexalens.hardware.wormhole.dram_block import WormholeDramBlock
 from ttexalens.hardware.wormhole.eth_block import WormholeEthBlock
+from ttexalens.hardware.wormhole.firmware_telemetry import WormholeFirmwareTelemetry
 from ttexalens.hardware.wormhole.functional_worker_debug_bus_signals import tensix_debug_bus_description
 from ttexalens.hardware.wormhole.functional_worker_registers import tensix_registers_descriptions
 from ttexalens.hardware.wormhole.functional_worker_block import WormholeFunctionalWorkerBlock
@@ -53,6 +54,10 @@ class WormholeDevice(Device):
 
     def is_wormhole(self) -> bool:
         return True
+
+    @cached_property
+    def firmware_telemetry(self) -> WormholeFirmwareTelemetry:
+        return WormholeFirmwareTelemetry(self)
 
     @cache
     def get_block(self, location: OnChipCoordinate) -> NocBlock:
