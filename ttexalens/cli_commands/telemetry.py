@@ -34,10 +34,10 @@ Description:
   On Wormhole, Ethernet and GDDR status, the GDDR firmware version and the GDDR error tags are shown in
   hexadecimal, because their bit layout is documented for Blackhole only.
   Values are colored by meaning: red for errors, failures and thermal trips, yellow for warnings such
-  as correctable errors, a temperature within 10 °C of the throttle limit, power or current at 90% of
-  its limit, or AICLK held below its maximum by a limiting arbiter. Values that are not available or
-  not set are dimmed. Tags that the firmware does not publish or implement are hidden, unless they are
-  named with --tag or --all is given.
+  as correctable errors, a temperature within 10 °C of the throttle limit, or power or current at 90% of
+  its limit. Values that are not available are dimmed. Tags that the firmware does not publish or
+  implement are hidden, unless they are named with --tag or --all is given.
+  The tags are the ones that UMD defines, under UMD's names.
 
 Examples:
   telemetry --tag vcore,tdp,tdc,asic_temperature           # Read power and temperature of the current device
@@ -65,7 +65,7 @@ from ttexalens.context import Context
 from ttexalens.coordinate import OnChipCoordinate
 from ttexalens.device import Device
 from ttexalens.exceptions import TTException
-from ttexalens.firmware_telemetry import telemetry_tags_by_id, telemetry_tags_map
+from ttexalens.firmware_telemetry import fixed_16_16, telemetry_tags_by_id, telemetry_tags_map
 from ttexalens.rich_formatters import console
 from ttexalens.uistate import UIState
 
@@ -84,46 +84,115 @@ command_metadata = CommandMetadata(
 )
 
 
-# Tags shown together, by topic. Tags missing here, such as ones only a newer UMD knows, go to "Other".
+Tag = tt_umd.TelemetryTag
+
+
+def umd_ids(*tags: tt_umd.TelemetryTag) -> list[int]:
+    return [tag.value for tag in tags]
+
+
+# Tags shown together, by topic. Tags missing here, such as ones that a newer UMD adds, go to "Other".
 TAG_GROUPS: dict[str, list[int]] = {
-    "Board": [1, 2, 83, 84, 85, 3, 61, 62, 52, 38, 40, 80],
-    "Power": [6, 9, 7, 64, 8, 55, 39, 54, 53, 73, 74],
-    "Thermal": [11, 56, 10, 12, 13, 60, 31, 41],
-    "Clocks": [14, 63, 70, 15, 16, 17, 18, 19, 20],
-    "AICLK arbitration": [69, 65, 66, 67, 68, 75, 76, 77],
-    "GDDR": [36, 22, 23, 51, 42, 43, 44, 45, 46, 47, 48, 49, 50, 25, 72],
-    "Ethernet": [35, 21, 24],
-    "Harvesting": [4, 34, 59, 37],
-    "Firmware": [28, 29, 26, 27, 30, 58, 57, 78, 79, 81, 82, 5, 33, 32, 71],
+    "Board": umd_ids(
+        Tag.BOARD_ID_HIGH,
+        Tag.BOARD_ID_LOW,
+        Tag.ASIC_ID,
+        Tag.ASIC_ID_HIGH,
+        Tag.ASIC_ID_LOW,
+        Tag.ASIC_LOCATION,
+        Tag.PCIE_USAGE,
+        Tag.NOC_TRANSLATION,
+    ),
+    "Power": umd_ids(
+        Tag.VCORE, Tag.VDD_LIMITS, Tag.TDP, Tag.TDP_LIMIT_MAX, Tag.TDC, Tag.TDC_LIMIT_MAX, Tag.BOARD_POWER_LIMIT
+    ),
+    "Thermal": umd_ids(
+        Tag.ASIC_TEMPERATURE,
+        Tag.THM_LIMIT_THROTTLE,
+        Tag.THM_LIMIT_SHUTDOWN,
+        Tag.VREG_TEMPERATURE,
+        Tag.BOARD_TEMPERATURE,
+        Tag.THERM_TRIP_COUNT,
+        Tag.FAN_SPEED,
+        Tag.FAN_RPM,
+    ),
+    "Clocks": umd_ids(
+        Tag.AICLK,
+        Tag.AICLK_LIMIT_MAX,
+        Tag.AXICLK,
+        Tag.ARCCLK,
+        Tag.L2CPUCLK0,
+        Tag.L2CPUCLK1,
+        Tag.L2CPUCLK2,
+        Tag.L2CPUCLK3,
+    ),
+    "AICLK arbitration": umd_ids(Tag.AICLK_ARB_MIN, Tag.AICLK_ARB_MAX, Tag.ENABLED_MIN_ARB, Tag.ENABLED_MAX_ARB),
+    "GDDR": umd_ids(
+        Tag.ENABLED_GDDR,
+        Tag.DDR_STATUS,
+        Tag.DDR_SPEED,
+        Tag.MAX_GDDR_TEMP,
+        Tag.GDDR_0_1_TEMP,
+        Tag.GDDR_2_3_TEMP,
+        Tag.GDDR_4_5_TEMP,
+        Tag.GDDR_6_7_TEMP,
+        Tag.GDDR_0_1_CORR_ERRS,
+        Tag.GDDR_2_3_CORR_ERRS,
+        Tag.GDDR_4_5_CORR_ERRS,
+        Tag.GDDR_6_7_CORR_ERRS,
+        Tag.GDDR_UNCORR_ERRS,
+        Tag.GDDR_FW_VERSION,
+    ),
+    "Ethernet": umd_ids(Tag.ENABLED_ETH, Tag.ETH_LIVE_STATUS, Tag.ETH_FW_VERSION),
+    "Harvesting": umd_ids(Tag.HARVESTING_STATE, Tag.ENABLED_TENSIX_COL, Tag.ENABLED_L2CPU),
+    "Firmware": umd_ids(
+        Tag.FLASH_BUNDLE_VERSION,
+        Tag.CM_FW_VERSION,
+        Tag.DM_APP_FW_VERSION,
+        Tag.DM_BL_FW_VERSION,
+        Tag.L2CPU_FW_VERSION,
+        Tag.TT_FLASH_VERSION,
+        Tag.UPDATE_TELEM_SPEED,
+        Tag.TELEMETRY_ENUM_COUNT,
+        Tag.TIMER_HEARTBEAT,
+    ),
 }
 
 # Tags read for every device, even when not requested: the summary line and the limits that values are judged by
-TDP, TDC = tt_umd.TelemetryTag.TDP.value, tt_umd.TelemetryTag.TDC.value
-ASIC_TEMPERATURE, AICLK = tt_umd.TelemetryTag.ASIC_TEMPERATURE.value, tt_umd.TelemetryTag.AICLK.value
-ENABLED_ETH, ASIC_LOCATION = tt_umd.TelemetryTag.ENABLED_ETH.value, tt_umd.TelemetryTag.ASIC_LOCATION.value
-TDC_LIMIT_MAX, TDP_LIMIT_MAX = tt_umd.TelemetryTag.TDC_LIMIT_MAX.value, tt_umd.TelemetryTag.TDP_LIMIT_MAX.value
-THM_LIMIT_THROTTLE = tt_umd.TelemetryTag.THM_LIMIT_THROTTLE.value
-CONTEXT_TAGS = [ASIC_LOCATION, AICLK, ASIC_TEMPERATURE, TDP]
-CONTEXT_TAGS += [THM_LIMIT_THROTTLE, ENABLED_ETH, TDP_LIMIT_MAX, TDC_LIMIT_MAX]
+CONTEXT_TAGS = umd_ids(Tag.ASIC_LOCATION, Tag.AICLK, Tag.ASIC_TEMPERATURE, Tag.TDP)
+CONTEXT_TAGS += umd_ids(Tag.THM_LIMIT_THROTTLE, Tag.ENABLED_ETH, Tag.TDP_LIMIT_MAX, Tag.TDC_LIMIT_MAX)
 
 # Columns of --summary when no tags are named: (header, tag ID)
-VCORE, FAN_SPEED = tt_umd.TelemetryTag.VCORE.value, tt_umd.TelemetryTag.FAN_SPEED.value
-MAX_GDDR_TEMP = tt_umd.TelemetryTag.MAX_GDDR_TEMP.value
-SUMMARY_COLUMNS = [("Loc", ASIC_LOCATION), ("AICLK", AICLK), ("ASIC", ASIC_TEMPERATURE), ("GDDR max", MAX_GDDR_TEMP)]
-SUMMARY_COLUMNS += [("Vcore", VCORE), ("TDP", TDP), ("TDC", TDC), ("Fan", FAN_SPEED)]
+SUMMARY_COLUMNS = [
+    ("Loc", Tag.ASIC_LOCATION.value),
+    ("AICLK", Tag.AICLK.value),
+    ("ASIC", Tag.ASIC_TEMPERATURE.value),
+    ("GDDR max", Tag.MAX_GDDR_TEMP.value),
+    ("Vcore", Tag.VCORE.value),
+    ("TDP", Tag.TDP.value),
+    ("TDC", Tag.TDC.value),
+    ("Fan", Tag.FAN_SPEED.value),
+]
+
+GDDR_CORRECTED_ERROR_TAGS = umd_ids(
+    Tag.GDDR_0_1_CORR_ERRS, Tag.GDDR_2_3_CORR_ERRS, Tag.GDDR_4_5_CORR_ERRS, Tag.GDDR_6_7_CORR_ERRS
+)
 
 # Styles that value_style gives to errors and warnings, and the tags it can give them to.
 # --summary reads only these for its alerts column, so that it stays quick with many devices.
 ALERT_STYLES = ("bold red", "yellow")
-ALERT_TAGS = [TDP, TDC, ASIC_TEMPERATURE, 21, 22, 46, 47, 48, 49, 50, 60, 69, 71]
+ALERT_TAGS = umd_ids(Tag.TDP, Tag.TDC, Tag.ASIC_TEMPERATURE, Tag.ETH_LIVE_STATUS, Tag.DDR_STATUS)
+ALERT_TAGS += [*GDDR_CORRECTED_ERROR_TAGS, *umd_ids(Tag.GDDR_UNCORR_ERRS, Tag.THERM_TRIP_COUNT)]
 
 # Values that mean "nothing to show"
-INACTIVE_TEXTS = {"N/A", "not implemented", "not reported", "not set", "none", "not read", "no fan control"}
+INACTIVE_TEXTS = {"N/A", "not implemented", "not reported", "none", "no fan control"}
 
 # Tags that differ between devices by nature, left out of --diff: board and ASIC IDs, ASIC location, heartbeat
-DIFF_IGNORED_TAGS = {2, 83, 84, 85, 3, 61, 62, 52, 32}
+DIFF_IGNORED_TAGS = set(
+    umd_ids(Tag.BOARD_ID_LOW, Tag.ASIC_ID, Tag.ASIC_ID_HIGH, Tag.ASIC_ID_LOW, Tag.ASIC_LOCATION, Tag.TIMER_HEARTBEAT)
+)
 
-GDDR_TEMPERATURE_TAGS = {42, 43, 44, 45}
+GDDR_TEMPERATURE_TAGS = set(umd_ids(Tag.GDDR_0_1_TEMP, Tag.GDDR_2_3_TEMP, Tag.GDDR_4_5_TEMP, Tag.GDDR_6_7_TEMP))
 GDDR_TEMPERATURE_NOTE = "GDDR temperatures: top/bottom die of each module"
 
 # Approximate width of one grouped table, used to fit as many side by side as the terminal allows
@@ -205,27 +274,23 @@ def value_style(device: Device, tag_id: int, raw: int | None, text: str, values:
     Returns:
         str | None: A Rich style, or None for a normal value.
     """
-    if raw is None or text in INACTIVE_TEXTS or text.startswith("disabled"):
+    if raw is None or text in INACTIVE_TEXTS or text == "disabled":
         return "dim"
-    name = telemetry_tags_by_id[tag_id].name
-    if name in ("gddr_uncorr_errs", "therm_trip_count"):
+    if tag_id in (Tag.GDDR_UNCORR_ERRS.value, Tag.THERM_TRIP_COUNT.value):
         return "bold red" if raw else None
-    if name.endswith("_corr_errs") or name == "smbus_errors":
+    if tag_id in GDDR_CORRECTED_ERROR_TAGS:
         return "yellow" if raw else None
     if device.firmware_telemetry.status_has_error(tag_id, raw, values):
         return "bold red"
-    if name == "asic_temperature":
-        throttle = values.get(THM_LIMIT_THROTTLE)
-        celsius = (raw - (1 << 32) if raw & 0x80000000 else raw) / 65536
+    if tag_id == Tag.ASIC_TEMPERATURE.value:
+        throttle = values.get(Tag.THM_LIMIT_THROTTLE.value)
+        celsius = fixed_16_16(raw)
         if throttle and celsius >= throttle:
             return "bold red"
         return "yellow" if throttle and celsius >= throttle - 10 else None
-    if name in ("tdp", "tdc"):
-        limit = values.get(TDP_LIMIT_MAX if name == "tdp" else TDC_LIMIT_MAX)
+    if tag_id in (Tag.TDP.value, Tag.TDC.value):
+        limit = values.get(Tag.TDP_LIMIT_MAX.value if tag_id == Tag.TDP.value else Tag.TDC_LIMIT_MAX.value)
         return "yellow" if limit and raw >= 0.9 * limit else None
-    if name == "aiclk_ppm_info":
-        # A maximum arbiter other than fmax (0) holds AICLK below its maximum
-        return "yellow" if raw >> 16 == 1 and raw & 0xFFFF != 0 else None
     return None
 
 
@@ -235,15 +300,33 @@ def value_cell(device: Device, tag_id: int, values: TagValues) -> Text:
     return Text(text, style=value_style(device, tag_id, raw, text, values) or "")
 
 
+def value_cells(devices: list[Device], tag_ids: list[int], values: dict[int, TagValues]) -> dict[tuple[int, int], Text]:
+    """Returns the cell of each given tag of each device, by device ID and tag ID."""
+    return {(d.id, tag_id): value_cell(d, tag_id, values[d.id]) for d in devices for tag_id in tag_ids}
+
+
+def titled_table(title: str, simple_print: bool, show_header: bool = True, caption: str | None = None) -> Table:
+    """An empty table in the style of the command: with borders, or without them for simple output."""
+    return Table(
+        title=title,
+        title_style="bold magenta",
+        caption=caption,
+        caption_style="dim",
+        box=box.SIMPLE if simple_print else box.ROUNDED,
+        show_header=show_header,
+    )
+
+
 def device_summary(device: Device, values: TagValues) -> Text:
     """One line that identifies a device and shows its main readings."""
     summary = Text(f"Device {device.id}", style="bold green")
     parts: list[str] = []
     parts.append(str(device.board_type))
-    if values.get(ASIC_LOCATION) is not None:
-        parts.append(f"ASIC {values[ASIC_LOCATION]}")
+    asic_location = values.get(Tag.ASIC_LOCATION.value)
+    if asic_location is not None:
+        parts.append(f"ASIC {asic_location}")
     parts.append(f"firmware {device.firmware_version}")
-    for tag_id, label in ((AICLK, "AICLK "), (ASIC_TEMPERATURE, ""), (TDP, "")):
+    for tag_id, label in ((Tag.AICLK.value, "AICLK "), (Tag.ASIC_TEMPERATURE.value, ""), (Tag.TDP.value, "")):
         if values.get(tag_id) is not None:
             parts.append(label + format_value(device, tag_id, values[tag_id]))
     summary.append(" · " + " · ".join(parts))
@@ -254,14 +337,7 @@ def group_table(
     title: str, rows: list[tuple[str, Text]], simple_print: bool, width: int, caption: str | None = None
 ) -> Table:
     """A titled two-column table of one group. Values wrap so the table stays within the given width."""
-    table = Table(
-        title=title,
-        title_style="bold magenta",
-        caption=caption,
-        caption_style="dim",
-        box=box.SIMPLE if simple_print else box.ROUNDED,
-        show_header=False,
-    )
+    table = titled_table(title, simple_print, show_header=False, caption=caption)
     tag_width = max(len(name) for name, _ in rows)
     table.add_column(style="cyan", no_wrap=True)
     # Borders and padding take 7 characters
@@ -341,7 +417,7 @@ def render_list(
     simple_print: bool,
 ) -> RenderableType:
     rows = [(name, tag_id) for name, tag_id in tags if show_all or any(is_shown(tag_id, values[d.id]) for d in devices)]
-    cells = {(d.id, tag_id): value_cell(d, tag_id, values[d.id]) for d in devices for _, tag_id in rows}
+    cells = value_cells(devices, [tag_id for _, tag_id in rows], values)
     if diff_only:
         # Compare the style as well as the text: values that round to the same text can still fall on
         # different sides of a limit, such as a temperature at the throttle limit.
@@ -356,7 +432,7 @@ def render_list(
         if len(shown) < len(devices):
             title += f" · devices {shown[0].id} to {shown[-1].id}"
         # The header stays in simple mode, because it names the devices
-        table = Table(title=title, title_style="bold magenta", box=box.SIMPLE if simple_print else box.ROUNDED)
+        table = titled_table(title, simple_print)
         table.add_column("ID", style="cyan", no_wrap=True, justify="right")
         table.add_column("Tag", style="cyan", no_wrap=True)
         for device in shown:
@@ -398,15 +474,11 @@ def render_summary(
 ) -> RenderableType:
     """Tables with a row per device, so that many devices fit on one screen. The last column names the alerts."""
     device_alerts = {device.id: alerts(device, values[device.id]) for device in devices}
-    cells = {(d.id, tag_id): value_cell(d, tag_id, values[d.id]) for d in devices for _, tag_id in columns}
+    cells = value_cells(devices, [tag_id for _, tag_id in columns], values)
 
     # A tag ID of None stands for the alerts column
     def build(shown: list[tuple[str, int | None]]) -> Table:
-        table = Table(
-            title="Firmware telemetry",
-            title_style="bold magenta",
-            box=box.SIMPLE if simple_print else box.ROUNDED,
-        )
+        table = titled_table("Firmware telemetry", simple_print)
         table.add_column("Device", style="bold green", no_wrap=True, justify="right")
         table.add_column("Card", style="cyan", no_wrap=True)
         for header, tag_id in shown:

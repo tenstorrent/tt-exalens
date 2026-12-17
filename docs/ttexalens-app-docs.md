@@ -2479,6 +2479,8 @@ Reads ARC firmware telemetry. For each device, prints a summary line (card, ASIC
 AICLK, temperature, power), then the tags in tables grouped by topic (board, power, thermal, clocks,
 AICLK arbitration, GDDR, Ethernet, harvesting, firmware), side by side as the terminal width allows.
 With --list, prints all tags in one table instead, with a column per device, so devices can be compared.
+When the columns of --list or --summary do not fit the width of the terminal, they continue in further
+tables below, so that no value is cut off: with many devices, --list prints a few devices per table.
 With --summary, prints one row per device instead: ASIC location, AICLK, ASIC and hottest GDDR temperature,
 Vcore, TDP, TDC and fan speed, or the tags named with --tag, and an alerts column that names every read
 tag in error or warning.
@@ -2490,18 +2492,18 @@ list the modules that had one. Ethernet status lists cores with a live heartbeat
 On Wormhole, Ethernet and GDDR status, the GDDR firmware version and the GDDR error tags are shown in
 hexadecimal, because their bit layout is documented for Blackhole only.
 Values are colored by meaning: red for errors, failures and thermal trips, yellow for warnings such
-as correctable errors, a temperature within 10 °C of the throttle limit, power or current at 90% of
-its limit, or AICLK held below its maximum by a limiting arbiter. Values that are not available or
-not set are dimmed. Tags that the firmware does not publish or implement are hidden, unless they are
-named with --tag or --all is given.
+as correctable errors, a temperature within 10 °C of the throttle limit, or power or current at 90% of
+its limit. Values that are not available are dimmed. Tags that the firmware does not publish or
+implement are hidden, unless they are named with --tag or --all is given.
+The tags are the ones that UMD defines, under UMD's names.
 
 
 ### Options
 
 - `--tag` = **\<tags\>**: Comma separated list of telemetry tag names or IDs to read. [default: all]
-- `--list`: Print one table with a row per tag and a column per device.
+- `--list`: Print a table with a row per tag and a column per device.
 - `--diff`: Print only tags whose values differ between devices, apart from IDs and counters that always differ. Implies --list.
-- `--summary`: Print one table with a row per device and a column per main reading, to watch many devices at once, such as all chips of a Galaxy.
+- `--summary`: Print a table with a row per device and a column per main reading, to watch many devices at once, such as all chips of a Galaxy.
 - `--all`: Also print tags that the firmware does not publish or does not implement.
 - `--watch` = **\<seconds\>**: Read and redraw the telemetry every given number of seconds, until Ctrl+C.
 - `-s,` = **--simple**: Print simple output, without table borders.
@@ -2515,12 +2517,12 @@ telemetry --tag vcore,tdp,tdc,asic_temperature
 ```
 Output:
 ```
-Device 0 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 48.55 °C · 28 W
+Device 0 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 52.14 °C · 30 W
       Power                    Thermal
 ╭───────┬────────╮ ╭──────────────────┬──────────╮
-│ vcore │ 724 mV │ │ asic_temperature │ 48.55 °C │
-│ tdp   │ 28 W   │ ╰──────────────────┴──────────╯
-│ tdc   │ 39 A   │
+│ vcore │ 724 mV │ │ asic_temperature │ 52.14 °C │
+│ tdp   │ 30 W   │ ╰──────────────────┴──────────╯
+│ tdc   │ 42 A   │
 ╰───────┴────────╯
 
 ```
@@ -2530,7 +2532,7 @@ telemetry --tag aiclk,axiclk,arcclk
 ```
 Output:
 ```
-Device 0 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 48.80 °C · 28 W
+Device 0 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 52.14 °C · 30 W
        Clocks
 ╭────────┬─────────╮
 │ aiclk  │ 800 MHz │
@@ -2545,25 +2547,25 @@ telemetry --tag 14,timer_heartbeat -d all
 ```
 Output:
 ```
-Device 0 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 48.93 °C · 28 W
+Device 0 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 51.88 °C · 30 W
       Clocks                  Firmware
-╭───────┬─────────╮ ╭─────────────────┬────────╮
-│ aiclk │ 800 MHz │ │ timer_heartbeat │ 120300 │
-╰───────┴─────────╯ ╰─────────────────┴────────╯
+╭───────┬─────────╮ ╭─────────────────┬─────────╮
+│ aiclk │ 800 MHz │ │ timer_heartbeat │ 2447767 │
+╰───────┴─────────╯ ╰─────────────────┴─────────╯
 
-Device 1 · p300c · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 50.66 °C · 29 W
+Device 1 · p300 · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 53.87 °C · 30 W
       Clocks                  Firmware
-╭───────┬─────────╮ ╭─────────────────┬────────╮
-│ aiclk │ 800 MHz │ │ timer_heartbeat │ 120299 │
-╰───────┴─────────╯ ╰─────────────────┴────────╯
+╭───────┬─────────╮ ╭─────────────────┬─────────╮
+│ aiclk │ 800 MHz │ │ timer_heartbeat │ 2447766 │
+╰───────┴─────────╯ ╰─────────────────┴─────────╯
 
-Device 2 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 50.34 °C · 26 W
+Device 2 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 53.55 °C · 29 W
       Clocks                  Firmware
-╭───────┬─────────╮ ╭─────────────────┬────────╮
-│ aiclk │ 800 MHz │ │ timer_heartbeat │ 120299 │
-╰───────┴─────────╯ ╰─────────────────┴────────╯
+╭───────┬─────────╮ ╭─────────────────┬─────────╮
+│ aiclk │ 800 MHz │ │ timer_heartbeat │ 2447757 │
+╰───────┴─────────╯ ╰─────────────────┴─────────╯
 
-Device 3 · p300c · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 52.46 °C · 18 W
+Device 3 · p300 · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 56.05 °C · 31 W
       Clocks                  Firmware
 ...
 ```
@@ -2573,10 +2575,10 @@ telemetry --tag aiclk,tdp -s
 ```
 Output:
 ```
-Device 0 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 49.06 °C · 29 W
+Device 0 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 52.39 °C · 30 W
     Power            Clocks
 
-  tdp   29 W     aiclk   800 MHz
+  tdp   30 W     aiclk   800 MHz
 
 
 ```
@@ -2586,19 +2588,19 @@ telemetry --tag aiclk,tdp,asic_temperature --list -d all
 ```
 Output:
 ```
-Device 0 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 48.80 °C · 28 W
-Device 1 · p300c · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 50.79 °C · 29 W
-Device 2 · p300c · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 50.34 °C · 28 W
-Device 3 · p300c · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 52.46 °C · 31 W
+Device 0 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 52.26 °C · 29 W
+Device 1 · p300 · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 54.12 °C · 30 W
+Device 2 · p300 · ASIC 1 · firmware 19.15.0 · AICLK 800 MHz · 53.67 °C · 28 W
+Device 3 · p300 · ASIC 0 · firmware 19.15.0 · AICLK 800 MHz · 56.17 °C · 31 W
                          Firmware telemetry
 ╭────┬──────────────────┬──────────┬──────────┬──────────┬──────────╮
 │ ID │ Tag              │ Device 0 │ Device 1 │ Device 2 │ Device 3 │
 ├────┼──────────────────┼──────────┼──────────┼──────────┼──────────┤
 │    │ Power            │          │          │          │          │
-│  7 │ tdp              │ 28 W     │ 29 W     │ 28 W     │ 31 W     │
+│  7 │ tdp              │ 29 W     │ 30 W     │ 28 W     │ 31 W     │
 ├────┼──────────────────┼──────────┼──────────┼──────────┼──────────┤
 │    │ Thermal          │          │          │          │          │
-│ 11 │ asic_temperature │ 48.80 °C │ 50.79 °C │ 50.34 °C │ 52.46 °C │
+│ 11 │ asic_temperature │ 52.26 °C │ 54.12 °C │ 53.67 °C │ 56.17 °C │
 ├────┼──────────────────┼──────────┼──────────┼──────────┼──────────┤
 │    │ Clocks           │          │          │          │          │
 │ 14 │ aiclk            │ 800 MHz  │ 800 MHz  │ 800 MHz  │ 800 MHz  │

@@ -21,15 +21,12 @@ if TYPE_CHECKING:
 
 CUTOFF_FIRMWARE_VERSION = FirmwareVersion(18, 4, 0)
 
-# Tag IDs and names follow the firmware's tag list (tt-system-firmware, group "telemetry_tags").
-# UMD's TelemetryTag enum lacks some tags and names some differently; its names stay usable as aliases.
-# This module holds the tags and the encodings that all architectures share. An encoding that one
-# architecture's firmware defines is in ttexalens/hardware/<arch>/firmware_telemetry.py.
+# UMD's TelemetryTag enum is the source of truth for the tags: their IDs and names come from it, and a tag that a
+# newer UMD adds shows up here by itself, in hexadecimal until it is given a format below.
+# This module holds the encodings that all architectures share. An encoding that one architecture's firmware
+# defines is in ttexalens/hardware/<arch>/firmware_telemetry.py.
 
 DISABLED_SENTINEL = 0xFFFFFFFF
-
-FIRMWARE_FEATURE_FLAGS = ["kernel_nops_at_aiclk_fmin", "gddr_therm_trip", "extended_board_id"]
-CCFGOVR_BANK_STATES = ["empty", "standby", "rejected", "applied"]
 
 
 def format_hex(value: int) -> str:
@@ -71,9 +68,14 @@ def _version(value: int) -> str:
     return f"{major}.{minor}.{patch}" + (f".{build}" if build else "")
 
 
-def _fixed_16_16_celsius(value: int) -> str:
+def fixed_16_16(value: int) -> float:
+    """Returns the number that a raw value holds as signed 16.16 fixed point, as temperatures are published."""
     signed = value - (1 << 32) if value & 0x80000000 else value
-    return f"{signed / 65536:.2f} °C"
+    return signed / 65536
+
+
+def _fixed_16_16_celsius(value: int) -> str:
+    return f"{fixed_16_16(value):.2f} °C"
 
 
 def _not_implemented(value: int) -> str:
@@ -88,14 +90,11 @@ def _fan(unit: str) -> Callable[[int], str]:
     return lambda value: "no fan control" if value == DISABLED_SENTINEL else f"{value} {unit}"
 
 
-def _gddr_pair_temperature(first_instance: int) -> Callable[[int], str]:
+def _gddr_pair_temperature(value: int) -> str:
     # Each byte is one die: [7:0] bottom and [15:8] top of the first instance, [23:16] and [31:24] of the second.
     # Shown as top/bottom of the first instance, then top/bottom of the second.
-    def format(value: int) -> str:
-        dies = [(value >> shift) & 0xFF for shift in (0, 8, 16, 24)]
-        return f"{dies[1]}/{dies[0]}, {dies[3]}/{dies[2]} °C"
-
-    return format
+    dies = [(value >> shift) & 0xFF for shift in (0, 8, 16, 24)]
+    return f"{dies[1]}/{dies[0]}, {dies[3]}/{dies[2]} °C"
 
 
 def _on_off(value: int) -> str:
@@ -119,161 +118,81 @@ def enabled_arbiters(names: list[str]) -> Callable[[int], str]:
     return format
 
 
-def aiclk_ppm_info(min_names: list[str], max_names: list[str]) -> Callable[[int], str]:
-    # union aiclk_targ_freq_info: [15:0] the arbiter that chose the AICLK target, [31:16] the reason.
-    # The reason tells which arbiter set chose the target: 0 for a minimum arbiter, 1 for a maximum arbiter.
-    def format(value: int) -> str:
-        arbiter, reason = value & 0xFFFF, value >> 16
-        if reason == 0:
-            return f"set by min arbiter {_arbiter_name(min_names, arbiter)}"
-        if reason == 1:
-            return f"limited by max arbiter {_arbiter_name(max_names, arbiter)}"
-        return f"arbiter {arbiter}, reason {reason}"
-
-    return format
-
-
-def _host_aiclk_limit(value: int) -> str:
-    return f"{value} MHz" if value else "not set"
-
-
-def _kernel_throttler(value: int) -> str:
-    stop_nops = value >> 16
-    return f"{_on_off(value & 1)}, stop-NOPs at {f'{stop_nops} MHz' if stop_nops else 'firmware default'}"
-
-
-def _feature_flags(value: int) -> str:
-    flags = [
-        FIRMWARE_FEATURE_FLAGS[bit] if bit < len(FIRMWARE_FEATURE_FLAGS) else f"bit {bit}"
-        for bit in range(32)
-        if value & (1 << bit)
-    ]
-    return ", ".join(flags) if flags else "none"
-
-
-def _jedec_id(value: int) -> str:
-    return f"0x{value:06x}" if value else "not read"
-
-
-def _ccfgovr_state(value: int) -> str:
-    bank_a, bank_b = CCFGOVR_BANK_STATES[value & 0x3], CCFGOVR_BANK_STATES[(value >> 2) & 0x3]
-    body = "non-empty" if value & 0x10 else "empty"
-    return f"bank A {bank_a}, bank B {bank_b}, override body {body}"
-
-
 @dataclass(frozen=True)
 class TelemetryTag:
-    """A firmware telemetry tag: its ID, its name, other accepted names, and how to format its value."""
+    """A firmware telemetry tag: its ID and name in UMD, and how to format its value."""
 
     id: int
     name: str
     format: Callable[[int], str]
-    aliases: tuple[str, ...] = ()
     implemented: bool = True  # False for tags the firmware documents as not implemented
 
 
-TELEMETRY_TAGS: list[TelemetryTag] = [
-    TelemetryTag(1, "board_id_high", format_hex),
-    TelemetryTag(2, "board_id_low", format_hex),
-    TelemetryTag(3, "asic_id", format_hex),
-    TelemetryTag(4, "harvesting_state", format_hex),
-    TelemetryTag(5, "update_telem_speed", _unit("ms")),
-    TelemetryTag(6, "vcore", _unit("mV")),
-    TelemetryTag(7, "tdp", _unit("W")),
-    TelemetryTag(8, "tdc", _unit("A")),
-    TelemetryTag(9, "vdd_limits", _vdd_limits),
-    TelemetryTag(10, "thm_limit_shutdown", _unit("°C")),
-    TelemetryTag(11, "asic_temperature", _fixed_16_16_celsius),
-    TelemetryTag(12, "vreg_temperature", _not_implemented, implemented=False),
-    TelemetryTag(13, "board_temperature", _not_implemented, implemented=False),
-    TelemetryTag(14, "aiclk", _unit("MHz")),
-    TelemetryTag(15, "axiclk", _unit("MHz")),
-    TelemetryTag(16, "arcclk", _unit("MHz")),
-    TelemetryTag(17, "l2cpuclk0", _unit("MHz")),
-    TelemetryTag(18, "l2cpuclk1", _unit("MHz")),
-    TelemetryTag(19, "l2cpuclk2", _unit("MHz")),
-    TelemetryTag(20, "l2cpuclk3", _unit("MHz")),
-    TelemetryTag(21, "eth_live_status", format_hex),
-    TelemetryTag(22, "gddr_status", format_hex, aliases=("ddr_status",)),
-    TelemetryTag(23, "gddr_speed", _unit("Mbps"), aliases=("ddr_speed",)),
-    TelemetryTag(24, "eth_fw_version", format_hex),
-    TelemetryTag(25, "gddr_fw_version", format_hex),
-    TelemetryTag(26, "dm_app_fw_version", _version),
-    TelemetryTag(27, "dm_bl_fw_version", _version),
-    TelemetryTag(28, "flash_bundle_version", _version),
-    TelemetryTag(29, "cm_fw_version", _version),
-    TelemetryTag(30, "l2cpu_fw_version", _version),
-    TelemetryTag(31, "fan_speed", _fan("%")),
-    TelemetryTag(32, "timer_heartbeat", _count),
-    TelemetryTag(33, "telem_enum_count", _count, aliases=("telemetry_enum_count",)),
-    TelemetryTag(34, "enabled_tensix_col", _enabled_mask),
-    TelemetryTag(35, "enabled_eth", _enabled_mask),
-    TelemetryTag(36, "enabled_gddr", _enabled_mask),
-    TelemetryTag(37, "enabled_l2cpu", _enabled_mask),
-    TelemetryTag(38, "pcie_usage", format_hex),
-    TelemetryTag(39, "input_current", _unit("A")),
-    TelemetryTag(40, "noc_translation", _on_off),
-    TelemetryTag(41, "fan_rpm", _fan("RPM")),
-    TelemetryTag(42, "gddr_0_1_temp", _gddr_pair_temperature(0)),
-    TelemetryTag(43, "gddr_2_3_temp", _gddr_pair_temperature(2)),
-    TelemetryTag(44, "gddr_4_5_temp", _gddr_pair_temperature(4)),
-    TelemetryTag(45, "gddr_6_7_temp", _gddr_pair_temperature(6)),
-    TelemetryTag(46, "gddr_0_1_corr_errs", format_hex),
-    TelemetryTag(47, "gddr_2_3_corr_errs", format_hex),
-    TelemetryTag(48, "gddr_4_5_corr_errs", format_hex),
-    TelemetryTag(49, "gddr_6_7_corr_errs", format_hex),
-    TelemetryTag(50, "gddr_uncorr_errs", format_hex),
-    TelemetryTag(51, "max_gddr_temp", _unit("°C")),
-    TelemetryTag(52, "asic_location", _count),
-    TelemetryTag(53, "board_power_limit", _unit("W")),
-    TelemetryTag(54, "input_power", _unit("W")),
-    TelemetryTag(55, "tdc_limit_max", _unit("A")),
-    TelemetryTag(56, "thm_limit_throttle", _unit("°C")),
-    TelemetryTag(57, "fw_build_date", format_hex),
-    TelemetryTag(58, "tt_flash_version", _version),
-    TelemetryTag(59, "enabled_tensix_row", _enabled_mask),
-    TelemetryTag(60, "therm_trip_count", _count),
-    TelemetryTag(61, "asic_id_high", format_hex),
-    TelemetryTag(62, "asic_id_low", format_hex),
-    TelemetryTag(63, "aiclk_limit_max", _unit("MHz")),
-    TelemetryTag(64, "tdp_limit_max", _unit("W")),
-    TelemetryTag(65, "aiclk_arb_min", aiclk_arbiter([])),
-    TelemetryTag(66, "aiclk_arb_max", aiclk_arbiter([])),
-    TelemetryTag(67, "enabled_min_arb", enabled_arbiters([])),
-    TelemetryTag(68, "enabled_max_arb", enabled_arbiters([])),
-    # UMD calls tag 69 number_of_tags, but the firmware publishes AICLK_PPM_INFO there
-    TelemetryTag(69, "aiclk_ppm_info", aiclk_ppm_info([], []), aliases=("number_of_tags",)),
-    TelemetryTag(70, "host_aiclk_limit", _host_aiclk_limit),
-    TelemetryTag(71, "smbus_errors", _count),
-    TelemetryTag(72, "gddr_mrisc_noc2axi_port", format_hex),
-    TelemetryTag(73, "gddr_west_io_power", _unit("W")),
-    TelemetryTag(74, "gddr_east_io_power", _unit("W")),
-    TelemetryTag(75, "kernel_throttler", _kernel_throttler),
-    TelemetryTag(76, "nop_start_count", _count),
-    TelemetryTag(77, "nop_on_duration", _unit("ms")),
-    TelemetryTag(78, "fw_capabilities_0", _feature_flags),
-    TelemetryTag(79, "fw_active_config_0", _feature_flags),
-    TelemetryTag(80, "flash_jedec_id", _jedec_id),
-    TelemetryTag(81, "ccfgovr_state", _ccfgovr_state),
-    TelemetryTag(82, "ccfgovr_seq", _count),
-    TelemetryTag(83, "board_id_ext_high", format_hex),
-    TelemetryTag(84, "board_id_ext_middle", format_hex),
-    TelemetryTag(85, "board_id_ext_low", format_hex),
-]
+_Tag = tt_umd.TelemetryTag
 
-def _build_tag_tables() -> tuple[dict[int, TelemetryTag], dict[str, int]]:
-    tags_by_id = {tag.id: tag for tag in TELEMETRY_TAGS}
-    # Keep tags that only UMD knows, so a newer UMD does not lose them
-    for umd_tag in tt_umd.TelemetryTag:
-        if umd_tag.value not in tags_by_id:
-            tags_by_id[umd_tag.value] = TelemetryTag(umd_tag.value, umd_tag.name.lower(), format_hex)
-    names = {name: tag.id for tag in tags_by_id.values() for name in (tag.name, *tag.aliases)}
-    for umd_tag in tt_umd.TelemetryTag:
-        names.setdefault(umd_tag.name.lower(), umd_tag.value)
-    return dict(sorted(tags_by_id.items())), names
+TAG_FORMATS: dict[tt_umd.TelemetryTag, Callable[[int], str]] = {
+    _Tag.UPDATE_TELEM_SPEED: _unit("ms"),
+    _Tag.VCORE: _unit("mV"),
+    _Tag.TDP: _unit("W"),
+    _Tag.TDC: _unit("A"),
+    _Tag.VDD_LIMITS: _vdd_limits,
+    _Tag.THM_LIMIT_SHUTDOWN: _unit("°C"),
+    _Tag.ASIC_TEMPERATURE: _fixed_16_16_celsius,
+    _Tag.VREG_TEMPERATURE: _not_implemented,
+    _Tag.BOARD_TEMPERATURE: _not_implemented,
+    _Tag.AICLK: _unit("MHz"),
+    _Tag.AXICLK: _unit("MHz"),
+    _Tag.ARCCLK: _unit("MHz"),
+    _Tag.L2CPUCLK0: _unit("MHz"),
+    _Tag.L2CPUCLK1: _unit("MHz"),
+    _Tag.L2CPUCLK2: _unit("MHz"),
+    _Tag.L2CPUCLK3: _unit("MHz"),
+    _Tag.DDR_SPEED: _unit("Mbps"),
+    _Tag.DM_APP_FW_VERSION: _version,
+    _Tag.DM_BL_FW_VERSION: _version,
+    _Tag.FLASH_BUNDLE_VERSION: _version,
+    _Tag.CM_FW_VERSION: _version,
+    _Tag.L2CPU_FW_VERSION: _version,
+    _Tag.FAN_SPEED: _fan("%"),
+    _Tag.TIMER_HEARTBEAT: _count,
+    _Tag.TELEMETRY_ENUM_COUNT: _count,
+    _Tag.ENABLED_TENSIX_COL: _enabled_mask,
+    _Tag.ENABLED_ETH: _enabled_mask,
+    _Tag.ENABLED_GDDR: _enabled_mask,
+    _Tag.ENABLED_L2CPU: _enabled_mask,
+    _Tag.NOC_TRANSLATION: _on_off,
+    _Tag.FAN_RPM: _fan("RPM"),
+    _Tag.GDDR_0_1_TEMP: _gddr_pair_temperature,
+    _Tag.GDDR_2_3_TEMP: _gddr_pair_temperature,
+    _Tag.GDDR_4_5_TEMP: _gddr_pair_temperature,
+    _Tag.GDDR_6_7_TEMP: _gddr_pair_temperature,
+    _Tag.MAX_GDDR_TEMP: _unit("°C"),
+    _Tag.ASIC_LOCATION: _count,
+    _Tag.BOARD_POWER_LIMIT: _unit("W"),
+    _Tag.TDC_LIMIT_MAX: _unit("A"),
+    _Tag.THM_LIMIT_THROTTLE: _unit("°C"),
+    _Tag.TT_FLASH_VERSION: _version,
+    _Tag.THERM_TRIP_COUNT: _count,
+    _Tag.AICLK_LIMIT_MAX: _unit("MHz"),
+    _Tag.TDP_LIMIT_MAX: _unit("W"),
+    _Tag.AICLK_ARB_MIN: aiclk_arbiter([]),
+    _Tag.AICLK_ARB_MAX: aiclk_arbiter([]),
+    _Tag.ENABLED_MIN_ARB: enabled_arbiters([]),
+    _Tag.ENABLED_MAX_ARB: enabled_arbiters([]),
+}
 
+# Tags that the firmware documents as not implemented
+NOT_IMPLEMENTED_TAGS = {_Tag.VREG_TEMPERATURE, _Tag.BOARD_TEMPERATURE}
 
-telemetry_tags_by_id, telemetry_tags_map = _build_tag_tables()
+# NUMBER_OF_TAGS is the size of UMD's enum, not a tag
+telemetry_tags_by_id: dict[int, TelemetryTag] = {
+    tag.value: TelemetryTag(
+        tag.value, tag.name.lower(), TAG_FORMATS.get(tag, format_hex), implemented=tag not in NOT_IMPLEMENTED_TAGS
+    )
+    for tag in sorted(_Tag, key=lambda tag: tag.value)
+    if tag != _Tag.NUMBER_OF_TAGS
+}
+telemetry_tags_map: dict[str, int] = {tag.name: tag.id for tag in telemetry_tags_by_id.values()}
 
 
 class FirmwareTelemetry:

@@ -7,13 +7,7 @@ from typing import Callable, Mapping
 
 import tt_umd
 
-from ttexalens.firmware_telemetry import (
-    FirmwareTelemetry,
-    aiclk_arbiter,
-    aiclk_ppm_info,
-    bit_list,
-    enabled_arbiters,
-)
+from ttexalens.firmware_telemetry import FirmwareTelemetry, aiclk_arbiter, bit_list, enabled_arbiters
 
 # AICLK arbiters, in the order of enum aiclk_arb_min / aiclk_arb_max in the Blackhole firmware (aiclk_ppm.h)
 AICLK_MIN_ARBITERS = ["fmin", "busy"]
@@ -34,7 +28,6 @@ AICLK_MAX_ARBITERS = [
 ETH_LIVE_STATUS = tt_umd.TelemetryTag.ETH_LIVE_STATUS.value
 GDDR_STATUS = tt_umd.TelemetryTag.DDR_STATUS.value
 ENABLED_ETH = tt_umd.TelemetryTag.ENABLED_ETH.value
-GDDR_MRISC_NOC2AXI_PORT = 72  # Not in UMD's TelemetryTag
 
 
 def _gddr_fw_version(value: int) -> str:
@@ -67,11 +60,6 @@ def _gddr_pair_corrected_errors(first_instance: int) -> Callable[[int], str]:
 
 class BlackholeFirmwareTelemetry(FirmwareTelemetry):
     """Firmware telemetry of a Blackhole device, with the tag encodings of the Blackhole firmware."""
-
-    @cached_property
-    def gddr_instance_count(self) -> int:
-        """Returns the number of GDDR instances of the chip: the DRAM banks of UMD's SoC descriptor."""
-        return len(self._dram_banks)
 
     @cached_property
     def gddr_instances(self) -> list[int]:
@@ -110,17 +98,6 @@ class BlackholeFirmwareTelemetry(FirmwareTelemetry):
         parts += [f"write GDDR {bit_list(write)}"] if write else []
         return ", ".join(parts) if parts else "none"
 
-    def _gddr_mrisc_ports(self, value: int) -> str:
-        # One nibble per GDDR instance: the NOC2AXI port of its MRISC, or 0xF if it has none
-        ports = []
-        for instance in range(self.gddr_instance_count):
-            port = (value >> (4 * instance)) & 0xF
-            if instance not in self.gddr_instances:
-                ports.append("harvested")
-            else:
-                ports.append("off" if port == 0xF else str(port))
-        return f"GDDR0-{self.gddr_instance_count - 1}: {','.join(ports)}"
-
     @cached_property
     def tag_formats(self) -> dict[int, Callable[[int], str]]:
         tags = tt_umd.TelemetryTag
@@ -138,9 +115,6 @@ class BlackholeFirmwareTelemetry(FirmwareTelemetry):
             tags.AICLK_ARB_MAX.value: aiclk_arbiter(AICLK_MAX_ARBITERS),
             tags.ENABLED_MIN_ARB.value: enabled_arbiters(AICLK_MIN_ARBITERS),
             tags.ENABLED_MAX_ARB.value: enabled_arbiters(AICLK_MAX_ARBITERS),
-            # UMD calls tag 69 NUMBER_OF_TAGS, but the firmware publishes AICLK_PPM_INFO there
-            69: aiclk_ppm_info(AICLK_MIN_ARBITERS, AICLK_MAX_ARBITERS),
-            GDDR_MRISC_NOC2AXI_PORT: self._gddr_mrisc_ports,
         }
 
     def status_has_error(self, telemetry_tag: int, value: int, values: Mapping[int, int | None]) -> bool:
