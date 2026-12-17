@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: © 2024 Tenstorrent AI ULC
 
 # SPDX-License-Identifier: Apache-2.0
-from functools import cache
+from functools import cache, cached_property
 from ttexalens.context import Context, NocId
 from ttexalens.coordinate import OnChipCoordinate
 from ttexalens.hardware.blackhole.arc_block import BlackholeArcBlock
 from ttexalens.hardware.blackhole.dram_block import BlackholeDramBlock, BlackholeDramBlockSim
 from ttexalens.hardware.blackhole.eth_block import BlackholeEthBlock
+from ttexalens.hardware.blackhole.firmware_telemetry import BlackholeFirmwareTelemetry
 from ttexalens.hardware.blackhole.functional_worker_registers import tensix_registers_descriptions
 from ttexalens.hardware.blackhole.functional_worker_debug_bus_signals import tensix_debug_bus_description
 from ttexalens.hardware.blackhole.functional_worker_block import BlackholeFunctionalWorkerBlock
@@ -54,6 +55,10 @@ class BlackholeDevice(Device):
 
     def is_blackhole(self) -> bool:
         return True
+
+    @cached_property
+    def firmware_telemetry(self) -> BlackholeFirmwareTelemetry:
+        return BlackholeFirmwareTelemetry(self)
 
     @cache
     def get_block(self, location: OnChipCoordinate) -> NocBlock:

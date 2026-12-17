@@ -53,6 +53,7 @@ from rich.console import Group, RenderableType
 from rich.live import Live
 from rich.table import Table
 from rich.text import Text
+import tt_umd
 
 from ttexalens import util
 from ttexalens.command_parser import CommandMetadata, CommonCommandOptions, tt_docopt
@@ -60,7 +61,7 @@ from ttexalens.context import Context
 from ttexalens.coordinate import OnChipCoordinate
 from ttexalens.device import Device
 from ttexalens.exceptions import TTException
-from ttexalens.firmware_telemetry import card_type, telemetry_tags_by_id, telemetry_tags_map
+from ttexalens.firmware_telemetry import telemetry_tags_by_id, telemetry_tags_map
 from ttexalens.rich_formatters import console
 from ttexalens.uistate import UIState
 
@@ -93,13 +94,17 @@ TAG_GROUPS: dict[str, list[int]] = {
 }
 
 # Tags read for every device, even when not requested: the summary line and the limits that values are judged by
-BOARD_ID_HIGH, TDP, TDC, ASIC_TEMPERATURE, AICLK = 1, 7, 8, 11, 14
-ENABLED_ETH, ASIC_LOCATION, TDC_LIMIT_MAX, THM_LIMIT_THROTTLE, TDP_LIMIT_MAX = 35, 52, 55, 56, 64
-CONTEXT_TAGS = [BOARD_ID_HIGH, ASIC_LOCATION, AICLK, ASIC_TEMPERATURE, TDP]
+TDP, TDC = tt_umd.TelemetryTag.TDP.value, tt_umd.TelemetryTag.TDC.value
+ASIC_TEMPERATURE, AICLK = tt_umd.TelemetryTag.ASIC_TEMPERATURE.value, tt_umd.TelemetryTag.AICLK.value
+ENABLED_ETH, ASIC_LOCATION = tt_umd.TelemetryTag.ENABLED_ETH.value, tt_umd.TelemetryTag.ASIC_LOCATION.value
+TDC_LIMIT_MAX, TDP_LIMIT_MAX = tt_umd.TelemetryTag.TDC_LIMIT_MAX.value, tt_umd.TelemetryTag.TDP_LIMIT_MAX.value
+THM_LIMIT_THROTTLE = tt_umd.TelemetryTag.THM_LIMIT_THROTTLE.value
+CONTEXT_TAGS = [ASIC_LOCATION, AICLK, ASIC_TEMPERATURE, TDP]
 CONTEXT_TAGS += [THM_LIMIT_THROTTLE, ENABLED_ETH, TDP_LIMIT_MAX, TDC_LIMIT_MAX]
 
 # Columns of --summary when no tags are named: (header, tag ID)
-VCORE, FAN_SPEED, MAX_GDDR_TEMP = 6, 31, 51
+VCORE, FAN_SPEED = tt_umd.TelemetryTag.VCORE.value, tt_umd.TelemetryTag.FAN_SPEED.value
+MAX_GDDR_TEMP = tt_umd.TelemetryTag.MAX_GDDR_TEMP.value
 SUMMARY_COLUMNS = [("Loc", ASIC_LOCATION), ("AICLK", AICLK), ("ASIC", ASIC_TEMPERATURE), ("GDDR max", MAX_GDDR_TEMP)]
 SUMMARY_COLUMNS += [("Vcore", VCORE), ("TDP", TDP), ("TDC", TDC), ("Fan", FAN_SPEED)]
 
@@ -179,15 +184,15 @@ def format_value(device: Device, tag_id: int, raw: int | None) -> str:
     return "N/A" if raw is None else device.firmware_telemetry.format_entry(tag_id, raw)
 
 
-def value_style(tag_id: int, raw: int | None, text: str, values: TagValues, blackhole: bool = True) -> str | None:
+def value_style(device: Device, tag_id: int, raw: int | None, text: str, values: TagValues) -> str | None:
     """Returns the style that tells what a value means: red for errors, yellow for warnings, dim for nothing to show.
 
     Args:
+        device (Device): The device the value was read from. Its architecture decides how status tags are judged.
         tag_id (int): ID of the tag.
         raw (int | None): Raw value of the tag, or None if the firmware does not publish it.
         text (str): The formatted value.
         values (TagValues): All values read from the same device, for limits that the value is judged by.
-        blackhole (bool): Whether the device is a Blackhole. Status bit layouts are judged only on Blackhole.
 
     Returns:
         str | None: A Rich style, or None for a normal value.
@@ -199,16 +204,8 @@ def value_style(tag_id: int, raw: int | None, text: str, values: TagValues, blac
         return "bold red" if raw else None
     if name.endswith("_corr_errs") or name == "smbus_errors":
         return "yellow" if raw else None
-    # The bit layouts of these two are documented for Blackhole only
-    if name in ("gddr_status", "eth_live_status") and not blackhole:
-        return None
-    if name == "gddr_status":
-        # Odd bits are training errors ([15:0]) and BIST failures ([31:16])
-        return "bold red" if raw & 0xAAAAAAAA else None
-    if name == "eth_live_status":
-        enabled = values.get(ENABLED_ETH)
-        # An enabled Ethernet core without a live heartbeat
-        return "bold red" if enabled is not None and enabled & ~raw & 0xFFFF else None
+    if device.firmware_telemetry.status_has_error(tag_id, raw, values):
+        return "bold red"
     if name == "asic_temperature":
         throttle = values.get(THM_LIMIT_THROTTLE)
         celsius = (raw - (1 << 32) if raw & 0x80000000 else raw) / 65536
@@ -227,16 +224,14 @@ def value_style(tag_id: int, raw: int | None, text: str, values: TagValues, blac
 def value_cell(device: Device, tag_id: int, values: TagValues) -> Text:
     raw = values.get(tag_id)
     text = format_value(device, tag_id, raw)
-    return Text(text, style=value_style(tag_id, raw, text, values, device.is_blackhole()) or "")
+    return Text(text, style=value_style(device, tag_id, raw, text, values) or "")
 
 
 def device_summary(device: Device, values: TagValues) -> Text:
     """One line that identifies a device and shows its main readings."""
     summary = Text(f"Device {device.id}", style="bold green")
     parts: list[str] = []
-    board_id_high = values.get(BOARD_ID_HIGH)
-    if board_id_high is not None:
-        parts.append(card_type(board_id_high) or "unknown card")
+    parts.append(str(device.board_type))
     if values.get(ASIC_LOCATION) is not None:
         parts.append(f"ASIC {values[ASIC_LOCATION]}")
     parts.append(f"firmware {device.firmware_version}")
@@ -344,7 +339,7 @@ def alerts(device: Device, values: TagValues) -> Text:
     """Names the tags of a device whose values are errors, then those that are warnings, in their colors."""
     names: dict[str, list[str]] = {style: [] for style in ALERT_STYLES}
     for tag_id, raw in values.items():
-        style = value_style(tag_id, raw, format_value(device, tag_id, raw), values, device.is_blackhole())
+        style = value_style(device, tag_id, raw, format_value(device, tag_id, raw), values)
         if style in names:
             names[style].append(telemetry_tags_by_id[tag_id].name)
     alert = Text(", ").join(Text(name, style=style) for style in ALERT_STYLES for name in names[style])
@@ -367,11 +362,9 @@ def render_summary(
     table.add_column("Alerts", no_wrap=True, overflow="ellipsis")
     for device in devices:
         device_values = values[device.id]
-        board_id_high = device_values.get(BOARD_ID_HIGH)
-        card = (card_type(board_id_high) or "unknown") if board_id_high is not None else "N/A"
         table.add_row(
             str(device.id),
-            card,
+            str(device.board_type),
             *[value_cell(device, tag_id, device_values) for _, tag_id in columns],
             alerts(device, device_values),
         )
