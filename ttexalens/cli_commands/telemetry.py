@@ -7,10 +7,10 @@ Usage:
 
 Options:
   --tag=<tags>        Comma separated list of telemetry tag names or IDs to read. [default: all]
-  --list              Print one table with a row per tag and a column per device.
+  --list              Print a table with a row per tag and a column per device.
   --diff              Print only tags whose values differ between devices, apart from IDs and counters
                       that always differ. Implies --list.
-  --summary           Print one table with a row per device and a column per main reading, to watch many
+  --summary           Print a table with a row per device and a column per main reading, to watch many
                       devices at once, such as all chips of a Galaxy.
   --all               Also print tags that the firmware does not publish or does not implement.
   --watch=<seconds>   Read and redraw the telemetry every given number of seconds, until Ctrl+C.
@@ -21,6 +21,8 @@ Description:
   AICLK, temperature, power), then the tags in tables grouped by topic (board, power, thermal, clocks,
   AICLK arbitration, GDDR, Ethernet, harvesting, firmware), side by side as the terminal width allows.
   With --list, prints all tags in one table instead, with a column per device, so devices can be compared.
+  When the columns of --list or --summary do not fit the width of the terminal, they continue in further
+  tables below, so that no value is cut off: with many devices, --list prints a few devices per table.
   With --summary, prints one row per device instead: ASIC location, AICLK, ASIC and hottest GDDR temperature,
   Vcore, TDP, TDC and fan speed, or the tags named with --tag, and an alerts column that names every read
   tag in error or warning.
@@ -46,8 +48,10 @@ Examples:
 """
 
 import time
+from typing import Callable, TypeVar
 
 from rich import box
+from rich.cells import cell_len
 from rich.columns import Columns
 from rich.console import Group, RenderableType
 from rich.live import Live
@@ -125,7 +129,11 @@ GDDR_TEMPERATURE_NOTE = "GDDR temperatures: top/bottom die of each module"
 # Approximate width of one grouped table, used to fit as many side by side as the terminal allows
 GROUP_TABLE_WIDTH = 58
 
+# Width that a device column of --list keeps when the devices do not fit side by side. Longer values wrap.
+LIST_COLUMN_WIDTH = 20
+
 TagValues = dict[int, int | None]  # tag ID -> raw value, or None if the firmware does not publish the tag
+T = TypeVar("T")
 
 
 def group_tags(tags: list[tuple[str, int]]) -> dict[str, list[tuple[str, int]]]:
@@ -268,6 +276,39 @@ def gddr_temperature_note(rows: list[tuple[str, int]]) -> str | None:
     return GDDR_TEMPERATURE_NOTE if any(tag_id in GDDR_TEMPERATURE_TAGS for _, tag_id in rows) else None
 
 
+def needed_width(table: Table) -> int:
+    """Returns the width below which the table has to cut values off, given the minimum widths of its columns."""
+    # Measured on a console wide enough that the answer is not limited to the width of the real one
+    return console.measure(table, options=console.options.update_width(10 * console.width)).minimum
+
+
+def one_line_width(header: str, cells: list[Text]) -> int:
+    """Returns the width that a column needs to show its header and each of its cells on one line."""
+    return max([cell_len(header), *(cell.cell_len for cell in cells)])
+
+
+def fit_tables(build: Callable[[list[T]], Table], columns: list[T]) -> list[Table]:
+    """Splits columns over as many tables as it takes for every table to fit the width of the console.
+
+    Args:
+        build (Callable[[list[T]], Table]): Makes the table that shows the given columns. It sets the minimum width
+            of each column that must not shrink, because Rich measures a column by its longest word.
+        columns (list[T]): What the table has a column for, such as devices or tags.
+
+    Returns:
+        list[Table]: Tables that together show all columns, each with as many columns as fit.
+    """
+    tables: list[Table] = []
+    shown: list[T] = []
+    for column in columns:
+        if shown and needed_width(build(shown + [column])) > console.width:
+            tables.append(build(shown))
+            shown = []
+        shown.append(column)
+    tables.append(build(shown))
+    return tables
+
+
 def render_grouped(
     devices: list[Device], tags: list[tuple[str, int]], values: dict[int, TagValues], show_all: bool, simple_print: bool
 ) -> RenderableType:
@@ -300,39 +341,45 @@ def render_list(
     simple_print: bool,
 ) -> RenderableType:
     rows = [(name, tag_id) for name, tag_id in tags if show_all or any(is_shown(tag_id, values[d.id]) for d in devices)]
+    cells = {(d.id, tag_id): value_cell(d, tag_id, values[d.id]) for d in devices for _, tag_id in rows}
     if diff_only:
         # Compare the style as well as the text: values that round to the same text can still fall on
         # different sides of a limit, such as a temperature at the throttle limit.
         def differs(tag_id: int) -> bool:
-            cells = [value_cell(d, tag_id, values[d.id]) for d in devices]
-            return len({(cell.plain, str(cell.style)) for cell in cells}) > 1
+            return len({(cells[d.id, tag_id].plain, str(cells[d.id, tag_id].style)) for d in devices}) > 1
 
         rows = [(name, tag_id) for name, tag_id in rows if tag_id not in DIFF_IGNORED_TAGS and differs(tag_id)]
-
-    # The header stays in simple mode, because it names the devices
-    table = Table(
-        title="Firmware telemetry",
-        title_style="bold magenta",
-        caption=gddr_temperature_note(rows),
-        caption_style="dim",
-        box=box.SIMPLE if simple_print else box.ROUNDED,
-    )
-    table.add_column("ID", style="cyan", no_wrap=True, justify="right")
-    table.add_column("Tag", style="cyan", no_wrap=True)
-    for device in devices:
-        table.add_column(f"Device {device.id}", style="green")
     groups = group_tags(rows)
-    for index, (group, group_rows) in enumerate(groups.items()):
-        table.add_row("", Text(group, style="bold magenta"), *["" for _ in devices])
-        for name, tag_id in group_rows:
-            table.add_row(str(tag_id), name, *[value_cell(device, tag_id, values[device.id]) for device in devices])
-        if index < len(groups) - 1:
-            table.add_section()
-    if not rows:
-        table.add_row("", Text("no differences" if diff_only else "no tags", style="dim"), *["" for _ in devices])
 
-    summaries: list[RenderableType] = [device_summary(device, values[device.id]) for device in devices]
-    return Group(*summaries, table)
+    def build(shown: list[Device]) -> Table:
+        title = "Firmware telemetry"
+        if len(shown) < len(devices):
+            title += f" · devices {shown[0].id} to {shown[-1].id}"
+        # The header stays in simple mode, because it names the devices
+        table = Table(title=title, title_style="bold magenta", box=box.SIMPLE if simple_print else box.ROUNDED)
+        table.add_column("ID", style="cyan", no_wrap=True, justify="right")
+        table.add_column("Tag", style="cyan", no_wrap=True)
+        for device in shown:
+            # A column is never squeezed below this width: devices that do not fit go to the next table
+            header = f"Device {device.id}"
+            widest = one_line_width(header, [cells[device.id, tag_id] for _, tag_id in rows])
+            table.add_column(header, style="green", min_width=min(widest, LIST_COLUMN_WIDTH))
+        for index, (group, group_rows) in enumerate(groups.items()):
+            table.add_row("", Text(group, style="bold magenta"), *["" for _ in shown])
+            for name, tag_id in group_rows:
+                table.add_row(str(tag_id), name, *[cells[device.id, tag_id] for device in shown])
+            if index < len(groups) - 1:
+                table.add_section()
+        if not rows:
+            table.add_row("", Text("no differences" if diff_only else "no tags", style="dim"), *["" for _ in shown])
+        return table
+
+    renderables: list[RenderableType] = [device_summary(device, values[device.id]) for device in devices]
+    renderables += fit_tables(build, devices)
+    note = gddr_temperature_note(rows)
+    if note:
+        renderables.append(Text(note, style="dim"))
+    return Group(*renderables)
 
 
 def alerts(device: Device, values: TagValues) -> Text:
@@ -349,26 +396,35 @@ def alerts(device: Device, values: TagValues) -> Text:
 def render_summary(
     devices: list[Device], columns: list[tuple[str, int]], values: dict[int, TagValues], simple_print: bool
 ) -> RenderableType:
-    """One table with a row per device, so that many devices fit on one screen."""
-    table = Table(
-        title="Firmware telemetry",
-        title_style="bold magenta",
-        box=box.SIMPLE if simple_print else box.ROUNDED,
-    )
-    table.add_column("Device", style="bold green", no_wrap=True, justify="right")
-    table.add_column("Card", style="cyan", no_wrap=True)
-    for header, _ in columns:
-        table.add_column(header, style="green", no_wrap=True, justify="right")
-    table.add_column("Alerts", no_wrap=True, overflow="ellipsis")
-    for device in devices:
-        device_values = values[device.id]
-        table.add_row(
-            str(device.id),
-            str(device.board_type),
-            *[value_cell(device, tag_id, device_values) for _, tag_id in columns],
-            alerts(device, device_values),
+    """Tables with a row per device, so that many devices fit on one screen. The last column names the alerts."""
+    device_alerts = {device.id: alerts(device, values[device.id]) for device in devices}
+    cells = {(d.id, tag_id): value_cell(d, tag_id, values[d.id]) for d in devices for _, tag_id in columns}
+
+    # A tag ID of None stands for the alerts column
+    def build(shown: list[tuple[str, int | None]]) -> Table:
+        table = Table(
+            title="Firmware telemetry",
+            title_style="bold magenta",
+            box=box.SIMPLE if simple_print else box.ROUNDED,
         )
-    return table
+        table.add_column("Device", style="bold green", no_wrap=True, justify="right")
+        table.add_column("Card", style="cyan", no_wrap=True)
+        for header, tag_id in shown:
+            if tag_id is None:
+                # Only the alerts wrap
+                table.add_column(header)
+            else:
+                width = one_line_width(header, [cells[device.id, tag_id] for device in devices])
+                table.add_column(header, style="green", no_wrap=True, justify="right", min_width=width)
+        for device in devices:
+            table.add_row(
+                str(device.id),
+                str(device.board_type),
+                *[device_alerts[device.id] if tag_id is None else cells[device.id, tag_id] for _, tag_id in shown],
+            )
+        return table
+
+    return Group(*fit_tables(build, [*columns, ("Alerts", None)]))
 
 
 def run(cmd_text: str, context: Context, ui_state: UIState):
