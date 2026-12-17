@@ -12,6 +12,7 @@ from ttexalens.debug_bus_signal_store import DebugBusSignalDescription, DebugBus
 from ttexalens.context import Context
 from ttexalens.cli_commands.debug_bus import parse_string
 from ttexalens.device import Device
+from ttexalens.hardware.blackhole.functional_worker_block import debug_bus_signals_initialization
 
 
 @parameterized_class(
@@ -358,3 +359,24 @@ class TestDebugBus(unittest.TestCase):
                         # single signal
                         single_value = self.debug_bus.read_signal(signal_name)
                         self.assertEqual(first_val, single_value, f"Signal {signal_name} value mismatch.")
+
+
+class TestBlackholeDebugBusMap(unittest.TestCase):
+    def test_brisc_icache_req_fifo_flags_are_in_tensix_icache_ctrl(self):
+        icache_ctrl_signals = debug_bus_signals_initialization.signal_groups["tensix_icache_ctrl"]
+        self.assertIn("brisc_icache_req_fifo_empty", icache_ctrl_signals)
+        self.assertIn("brisc_icache_req_fifo_full", icache_ctrl_signals)
+
+    def test_brisc_risc_wrapper_icache_req_fifo_flags_are_in_brisc_group_c(self):
+        brisc_group_c_signals = debug_bus_signals_initialization.signal_groups["brisc_group_c"]
+        self.assertIn("brisc_risc_wrapper_icache_req_fifo_empty", brisc_group_c_signals)
+        self.assertIn("brisc_risc_wrapper_icache_req_fifo_full", brisc_group_c_signals)
+
+    def test_tensix_frontend_t1_rq_head_rsrcs_target_cfg_space_is_one_combined_signal(self):
+        base_name = "tensix_frontend_t1_rq_head_rsrcs_target_cfg_space"
+        frontend_t1_signals = debug_bus_signals_initialization.signal_groups["tensix_frontend_t1"]
+        self.assertEqual([name for name in frontend_t1_signals if name.startswith(base_name)], [base_name])
+        self.assertEqual(
+            sorted(debug_bus_signals_initialization.combined_signals.get(base_name, [])),
+            [f"{base_name}/0", f"{base_name}/1"],
+        )
