@@ -7,6 +7,7 @@ from ttexalens.hardware.noc_block import NocBlock
 from ttexalens.hardware.risc_info import RiscInfo
 from ttexalens.register_store import RegisterStore
 from ttexalens.elf_loader import ElfLoader
+from ttexalens.exceptions import TTException
 
 
 class BabyRiscInfo(RiscInfo):
@@ -70,6 +71,12 @@ class BabyRiscInfo(RiscInfo):
             assert self.default_code_start_address is not None
             jump_instruction = ElfLoader.get_jump_to_offset_instruction(address - self.default_code_start_address)
             register_store.location.noc_write32(self.default_code_start_address, jump_instruction)
+            read_back = register_store.location.noc_read32(self.default_code_start_address)
+            if read_back != jump_instruction:
+                raise TTException(
+                    f"The jump to 0x{address:08x} written at 0x{self.default_code_start_address:08x} for {self.risc_name} "
+                    f"at {register_store.location.to_user_str()} reads back as 0x{read_back:08x}, not 0x{jump_instruction:08x}."
+                )
         elif address is not None:
             if self.code_start_address_enable_register is not None and self.code_start_address_enable_bit is not None:
                 enabled_register_value = register_store.read_register(self.code_start_address_enable_register)
