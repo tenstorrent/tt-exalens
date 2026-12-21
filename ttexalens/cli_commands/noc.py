@@ -14,7 +14,7 @@ Arguments:
 
 
 Options:
-    --noc <noc-id>          Identifier for the NOC, a number or name (case-insensitive): 0/NOC0, 1/NOC1 (default: both noc0 and noc1, or noc0 alone on Quasar)
+    --noc <noc-id>          Identifier for the NOC, a number or name (case-insensitive): 0/NOC0, 1/NOC1, 2/SYSTEM_NOC (default: each NOC of the device)
     --search <reg-pattern>  Pattern in wildcard format for finding registers (mutually exclusive with <reg-names>)
     --max <max-regs>        Limit --search output (default: 10, use --max "all" to print all matches)
     -s, --simple            Print simple output
@@ -86,19 +86,6 @@ def get_noc_register_names(register_store: RegisterStore) -> list[str]:
     ]
 
 
-def get_data_nocs(device: Device) -> list[NocId]:
-    """
-    Get the data NOCs of a device: NOC0 and NOC1, or NOC0 alone on Quasar, which has one.
-
-    Args:
-        device: Device object
-
-    Returns:
-        The device's NOCs among NOC0 and NOC1.
-    """
-    return [noc_id for noc_id in (NocId.NOC0, NocId.NOC1) if noc_id in device.available_nocs]
-
-
 ###############################################################################
 # Register Definitions and Extraction
 ###############################################################################
@@ -128,7 +115,7 @@ def get_noc_status_registers(
     Args:
         loc: On-chip coordinate
         device: Device object
-        noc_id: NOC identifier (NocId.NOC0 or NocId.NOC1)
+        noc_id: NOC identifier
 
     Returns:
         Dictionary of register groups, each containing list of (name, address, value) tuples
@@ -167,21 +154,21 @@ def get_noc_status_registers(
 
 def get_all_noc_registers(loc: OnChipCoordinate, device: Device) -> dict[str, list[tuple[str, int, int]]]:
     """
-    Get all NOC registers for each data NOC of the device.
+    Get all NOC registers for each NOC of the device.
 
     Args:
         loc: On-chip coordinate
         device: Device object
 
     Returns:
-        Dictionary of all register values for each data NOC
+        Dictionary of all register values for each NOC
     """
     register_store_noc0 = device.get_block(loc).get_register_store(NocId.NOC0)
-    register_names = get_noc_register_names(register_store_noc0)  # We will get the same names for both NOCs
+    register_names = get_noc_register_names(register_store_noc0)  # We will get the same names for each NOC
 
     registers = {}
-    for noc_id in get_data_nocs(device):
-        registers[f"{noc_id.name.capitalize()} Registers"] = get_noc_registers(device, loc, noc_id, register_names)
+    for noc_id in device.available_nocs:
+        registers[f"{noc_id.name} Registers"] = get_noc_registers(device, loc, noc_id, register_names)
 
     return registers
 
@@ -195,7 +182,7 @@ def get_noc_registers(
     Args:
         device: Device object
         loc: On-chip coordinate
-        noc_id: NOC identifier (NocId.NOC0 or NocId.NOC1)
+        noc_id: NOC identifier
         register_names: List of register names to read
 
     Returns:
@@ -220,7 +207,7 @@ def display_noc_status_registers(
     Args:
         loc: On-chip coordinate
         device: Device object
-        noc_id: NOC identifier (NocId.NOC0 or NocId.NOC1)
+        noc_id: NOC identifier
         simple_print: Whether to use simplified output format
     """
     formatter.print_header(f"{noc_id.name} Status Registers", "bold")
@@ -235,7 +222,7 @@ def display_noc_status_registers(
 
 def display_all_noc_registers(loc: OnChipCoordinate, device: Device, simple_print: bool = False) -> None:
     """
-    Display all registers for each data NOC of the device.
+    Display all registers for each NOC of the device.
 
     Args:
         loc: On-chip coordinate
@@ -255,14 +242,14 @@ def display_all_noc_registers(loc: OnChipCoordinate, device: Device, simple_prin
 
 def display_all_noc_status_registers(loc: OnChipCoordinate, device: Device, simple_print: bool = False) -> None:
     """
-    Display status registers for each data NOC of the device.
+    Display status registers for each NOC of the device.
 
     Args:
         loc: On-chip coordinate
         device: Device object
         simple_print: Whether to use simplified output format
     """
-    for noc_id in get_data_nocs(device):
+    for noc_id in device.available_nocs:
         display_noc_status_registers(loc, device, noc_id, simple_print=simple_print)
 
 
@@ -276,7 +263,7 @@ def display_specific_noc_registers(
         loc: On-chip coordinate
         device: Device object
         reg_names: List of register names to display
-        noc_id: NOC identifier (NocId.NOC0 or NocId.NOC1)
+        noc_id: NOC identifier
         simple_print: Whether to use simplified output format
     """
     # Get the list of valid register names
@@ -359,18 +346,17 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
     """
     dopt = tt_docopt(command_metadata, cmd_text)
 
-    # Parse and validate NOC ID
+    # Parse and validate NOC ID: the NOC given with --noc, or None for each NOC of the device
+    noc_id: NocId | None = None
     if dopt.args["--noc"] is not None:
         try:
             noc_id = to_noc_id(dopt.args["--noc"])
         except ValueError:
             noc_id = None
-        if noc_id not in (NocId.NOC0, NocId.NOC1):
-            util.ERROR(f"Invalid NOC identifier: {dopt.args['--noc']}. Must be 0 (NOC0) or 1 (NOC1).")
+        # to_noc_id also takes "default_noc", which is none of these
+        if noc_id not in (NocId.NOC0, NocId.NOC1, NocId.SYSTEM_NOC):
+            util.ERROR(f"Invalid NOC identifier: {dopt.args['--noc']}. Must be 0 (NOC0), 1 (NOC1) or 2 (SYSTEM_NOC).")
             return []
-        noc_ids = [noc_id]
-    else:
-        noc_ids = [NocId.NOC0, NocId.NOC1]
 
     simple_print = dopt.args["--simple"]
 
@@ -378,8 +364,13 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
     device: Device
     loc: OnChipCoordinate
     for device in dopt.for_each(CommonCommandOptions.Device, context, ui_state):
-        if dopt.args["--noc"] and noc_ids[0] not in device.available_nocs:
-            util.ERROR(f"Device {device.id} has no {noc_ids[0].name}.")
+        # The NOC given with --noc, or else each NOC of the device
+        if noc_id is None:
+            noc_ids = device.available_nocs
+        elif noc_id in device.available_nocs:
+            noc_ids = [noc_id]
+        else:
+            util.ERROR(f"Device {device.id} has no {noc_id.name}.")
             continue
         for loc in dopt.for_each(CommonCommandOptions.Location, context, ui_state, device=device):
             formatter.print_device_header(device, loc)
@@ -389,10 +380,10 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
                     # If a specific NOC ID was specified, only display that one
                     display_noc_status_registers(loc, device, noc_ids[0], simple_print)
                 else:
-                    # Otherwise, display status for each data NOC of the device
+                    # Otherwise, display status for each NOC of the device
                     display_all_noc_status_registers(loc, device, simple_print)
             elif dopt.args["all"]:
-                # Display all registers for each data NOC of the device
+                # Display all registers for each NOC of the device
                 display_all_noc_registers(loc, device, simple_print)
             elif dopt.args["register"]:
                 reg_names = []
@@ -415,8 +406,8 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
                     print(f"Displaying registers for {noc_ids[0].name}: {', '.join(reg_names)}")
                     display_specific_noc_registers(loc, device, reg_names, noc_ids[0], simple_print)
                 else:
-                    # Otherwise, display for each data NOC of the device
-                    for noc_id in get_data_nocs(device):
-                        display_specific_noc_registers(loc, device, reg_names, noc_id, simple_print)
+                    # Otherwise, display for each NOC of the device
+                    for register_noc_id in noc_ids:
+                        display_specific_noc_registers(loc, device, reg_names, register_noc_id, simple_print)
 
     return []

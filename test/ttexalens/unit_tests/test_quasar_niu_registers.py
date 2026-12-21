@@ -127,31 +127,45 @@ class TestQuasarWorkerNiuRegisters(unittest.TestCase):
         noc_command.run(command, Mock(spec=Context), ui_state)
 
     @parameterized.expand([("noc",), ("noc all",), ("noc register NOC_NODE_ID",)])
-    def test_noc_command_reads_noc0_only(self, command: str):
-        """Without --noc, the noc command shows each data NOC the device has: on Quasar NOC0 alone, not NOC1."""
+    def test_noc_command_reads_each_noc(self, command: str):
+        """Without --noc, the noc command shows each NOC the device has: on Quasar NOC0 and SYSTEM_NOC, not NOC1."""
         self.run_noc_command(command)
         read_nocs = {call.args[0] for call in self.umd_device.noc_read.call_args_list}
-        self.assertEqual(read_nocs, {NocId.NOC0})
+        self.assertEqual(read_nocs, {NocId.NOC0, NocId.SYSTEM_NOC})
+
+    @parameterized.expand([("noc status --noc 2",), ("noc status --noc system_noc",)])
+    def test_noc_command_reads_system_noc(self, command: str):
+        self.run_noc_command(command)
+        read_nocs = {call.args[0] for call in self.umd_device.noc_read.call_args_list}
+        self.assertEqual(read_nocs, {NocId.SYSTEM_NOC})
 
     @parameterized.expand(
         [
-            ("noc", "NOC0 Status Registers"),
-            ("noc status", "NOC0 Status Registers"),
-            ("noc all", "All NOC Registers"),
+            ("noc", ["NOC0 Status Registers", "SYSTEM_NOC Status Registers"]),
+            ("noc status", ["NOC0 Status Registers", "SYSTEM_NOC Status Registers"]),
+            ("noc all", ["All NOC Registers"]),
         ]
     )
-    def test_noc_command_runs_the_subcommand_given(self, command: str, header: str):
+    def test_noc_command_runs_the_subcommand_given(self, command: str, headers: list[str]):
         """docopt took "status" and "all" for the value of --noc, so "noc all" printed the status registers."""
         with patch.object(noc_command.formatter, "print_header") as print_header:
             self.run_noc_command(command)
-        self.assertEqual([call.args[0] for call in print_header.call_args_list], [header])
+        self.assertEqual([call.args[0] for call in print_header.call_args_list], headers)
 
-    def test_noc_all_reads_each_niu_register(self):
+    def test_noc_all_shows_each_noc(self):
+        """noc all shows a table for each NOC, titled with its name, of the NOC's registers read through it."""
         store = self.block.get_register_store(NocId.NOC0)
         niu_addresses = {store.get_register_description(name).noc_address for name in niu_register_map}
-        self.run_noc_command("noc all")
-        read_addresses = {call.args[3] for call in self.umd_device.noc_read.call_args_list}
-        self.assertEqual(read_addresses, niu_addresses)
+        with patch.object(noc_command, "display_grouped_data") as display_grouped_data:
+            self.run_noc_command("noc all")
+        tables = display_grouped_data.call_args.args[0]
+        self.assertEqual(list(tables), ["NOC0 Registers", "SYSTEM_NOC Registers"])
+        for rows in tables.values():
+            self.assertEqual({name for name, _, _ in rows}, set(niu_register_map))
+        reads = {(call.args[0], call.args[3]) for call in self.umd_device.noc_read.call_args_list}
+        self.assertEqual(
+            reads, {(noc_id, address) for noc_id in (NocId.NOC0, NocId.SYSTEM_NOC) for address in niu_addresses}
+        )
 
     def test_noc_register_search_with_noc(self):
         """docopt took the value of --noc for the value of --max when --max was not given."""
@@ -161,10 +175,21 @@ class TestQuasarWorkerNiuRegisters(unittest.TestCase):
         reads = {(call.args[0], call.args[3]) for call in self.umd_device.noc_read.call_args_list}
         self.assertEqual(reads, {(NocId.NOC0, 0x02000064)})
 
-    def test_noc_command_rejects_noc1(self):
+    @parameterized.expand(
+        [
+            ("noc status --noc 1", "Device 0 has no NOC1."),
+            ("noc status --noc 3", "Invalid NOC identifier: 3. Must be 0 (NOC0), 1 (NOC1) or 2 (SYSTEM_NOC)."),
+            # to_noc_id takes "default_noc"
+            (
+                "noc status --noc default_noc",
+                "Invalid NOC identifier: default_noc. Must be 0 (NOC0), 1 (NOC1) or 2 (SYSTEM_NOC).",
+            ),
+        ]
+    )
+    def test_noc_command_errors(self, command: str, message: str):
         with patch.object(noc_command.util, "ERROR") as error:
-            self.run_noc_command("noc status --noc 1")
-        error.assert_called_once()
+            self.run_noc_command(command)
+        error.assert_called_once_with(message)
         self.umd_device.noc_read.assert_not_called()
 
 
