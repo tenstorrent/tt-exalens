@@ -10,13 +10,13 @@ Usage:
 
 
 Arguments:
-    noc-id            Identifier for the NOC, a number or name (case-insensitive): 0/NOC0, 1/NOC1 [default: both noc0 and noc1, or noc0 alone on Quasar]
     reg-names         Name of specific NOC register(s) to display, can be comma-separated
-    reg-pattern       Pattern in wildcard format for finding registers (mutually exclusive with <reg-names>)
-    max-regs          Limit --search output (default: 10, use --max "all" to print all matches)
 
 
 Options:
+    --noc <noc-id>          Identifier for the NOC, a number or name (case-insensitive): 0/NOC0, 1/NOC1 (default: both noc0 and noc1, or noc0 alone on Quasar)
+    --search <reg-pattern>  Pattern in wildcard format for finding registers (mutually exclusive with <reg-names>)
+    --max <max-regs>        Limit --search output (default: 10, use --max "all" to print all matches)
     -s, --simple            Print simple output
 
 
@@ -360,13 +360,13 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
     dopt = tt_docopt(command_metadata, cmd_text)
 
     # Parse and validate NOC ID
-    if dopt.args["--noc"]:
+    if dopt.args["--noc"] is not None:
         try:
-            noc_id = to_noc_id(dopt.args["<noc-id>"])
+            noc_id = to_noc_id(dopt.args["--noc"])
         except ValueError:
             noc_id = None
         if noc_id not in (NocId.NOC0, NocId.NOC1):
-            util.ERROR(f"Invalid NOC identifier: {dopt.args['<noc-id>']}. Must be 0 (NOC0) or 1 (NOC1).")
+            util.ERROR(f"Invalid NOC identifier: {dopt.args['--noc']}. Must be 0 (NOC0) or 1 (NOC1).")
             return []
         noc_ids = [noc_id]
     else:
@@ -397,11 +397,11 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
             elif dopt.args["register"]:
                 reg_names = []
                 # Populate reg_names from either <reg-names> or <reg-pattern>, depending on the presence of --search
-                if dopt.args["--search"]:
+                if dopt.args["--search"] is not None:
                     noc0_reg_store = device.get_block(loc).get_register_store(NocId.NOC0)
                     all_reg_names = get_noc_register_names(noc0_reg_store)
-                    max = dopt.args["<max-regs>"] if dopt.args["--max"] else 10
-                    reg_names = search(all_reg_names, dopt.args["<reg-pattern>"], max)
+                    # Without --max, search returns the first 10 matches
+                    reg_names = search(all_reg_names, dopt.args["--search"], dopt.args["--max"])
                     if len(reg_names) == 0:
                         print("No matches found.")
                         return []

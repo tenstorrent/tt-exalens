@@ -133,6 +133,34 @@ class TestQuasarWorkerNiuRegisters(unittest.TestCase):
         read_nocs = {call.args[0] for call in self.umd_device.noc_read.call_args_list}
         self.assertEqual(read_nocs, {NocId.NOC0})
 
+    @parameterized.expand(
+        [
+            ("noc", "NOC0 Status Registers"),
+            ("noc status", "NOC0 Status Registers"),
+            ("noc all", "All NOC Registers"),
+        ]
+    )
+    def test_noc_command_runs_the_subcommand_given(self, command: str, header: str):
+        """docopt took "status" and "all" for the value of --noc, so "noc all" printed the status registers."""
+        with patch.object(noc_command.formatter, "print_header") as print_header:
+            self.run_noc_command(command)
+        self.assertEqual([call.args[0] for call in print_header.call_args_list], [header])
+
+    def test_noc_all_reads_each_niu_register(self):
+        store = self.block.get_register_store(NocId.NOC0)
+        niu_addresses = {store.get_register_description(name).noc_address for name in niu_register_map}
+        self.run_noc_command("noc all")
+        read_addresses = {call.args[3] for call in self.umd_device.noc_read.call_args_list}
+        self.assertEqual(read_addresses, niu_addresses)
+
+    def test_noc_register_search_with_noc(self):
+        """docopt took the value of --noc for the value of --max when --max was not given."""
+        with patch.object(noc_command.util, "ERROR") as error:
+            self.run_noc_command("noc register --search NOC_NODE_ID --noc 0")
+        error.assert_not_called()
+        reads = {(call.args[0], call.args[3]) for call in self.umd_device.noc_read.call_args_list}
+        self.assertEqual(reads, {(NocId.NOC0, 0x02000064)})
+
     def test_noc_command_rejects_noc1(self):
         with patch.object(noc_command.util, "ERROR") as error:
             self.run_noc_command("noc status --noc 1")
