@@ -14,6 +14,7 @@ from ttexalens.hardware.rocket_core_debug import RocketCoreDebug
 PROGRAM_BASE_ADDRESS = 0x0
 BREAKPOINT_REGISTER = 31  # t6
 L1_UNCACHED_BASE = 0x400000  # Core stores through this alias bypass its caches, so they are visible over NOC
+MSCRATCH = 0x340  # 64-bit scratch CSR with no side effects
 
 
 class RocketProgramWriter(RiscvProgramWriter):
@@ -331,6 +332,30 @@ class TestDebugging(unittest.TestCase):
                 self.rocket_debug.read_gpr(register_index)
             else:
                 self.rocket_debug.write_gpr(register_index, value)
+
+    def test_read_write_csr(self):
+        """Test CSR access on a running core: the core is halted for it, runs again after it, and keeps x5."""
+        x5_value = 0x12345678
+        # Low and high halves differ and bit 31 is set, so a 32-bit or swapped transfer shows
+        value = 0x0123456789ABCDEF
+
+        # C++:
+        #   asm volatile("li t0, 0x12345678");
+        #   while (true);
+        self.program_writer.append_load_constant_to_register(5, x5_value)
+        self.program_writer.append_while_true()
+        self.program_writer.write_program()
+
+        self.rocket_debug.set_reset_signal(False)
+        self.assertFalse(self.rocket_debug.is_halted(), "Core should be running.")
+
+        self.rocket_debug.write_csr(MSCRATCH, value)
+        self.assertEqual(self.rocket_debug.read_csr(MSCRATCH), value, f"mscratch should be 0x{value:x}.")
+        self.assertFalse(self.rocket_debug.is_halted(), "Core should run again after the CSR accesses.")
+
+        # x5 is the scratch register of the program buffer
+        self.rocket_debug.halt()
+        self.assertEqual(self.rocket_debug.read_gpr(5), x5_value, "x5 should keep its value.")
 
     @parameterized.expand(
         [

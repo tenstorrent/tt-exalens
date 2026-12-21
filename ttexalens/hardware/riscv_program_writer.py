@@ -205,12 +205,13 @@ class RiscvProgramWriter:
         """Append an infinite loop (jal 0)."""
         self.append_jal(0)
 
-    def append_csrr(self, destination_register: int, csr: int):
-        """Read a control and status register into destination_register (CSRRS destination_register, csr, x0)."""
+    def append_csrrs(self, destination_register: int, csr: int, source_register: int):
+        """Read the CSR into destination_register, then set the CSR bits that are set in source_register."""
         # https://riscv-software-src.github.io/riscv-unified-db/manual/html/isa/isa_20240411/insts/csrrs.html
-        assert 0 < destination_register < 32, "Destination register must be between 1 and 31"
-        assert 0 <= csr < 4096, "CSR must be between 0 and 4095"
-        self.append((csr << 20) | (0b010 << 12) | (destination_register << 7) | 0b1110011)
+        assert 0 <= destination_register < 32, "Destination register must be between 0 and 31"
+        assert 0 <= csr < 4096, "CSR number must be between 0 and 4095"
+        assert 0 <= source_register < 32, "Source register must be between 0 and 31"
+        self.append((csr << 20) | (source_register << 15) | (0b010 << 12) | (destination_register << 7) | 0b1110011)
 
     def append_fence(self):
         """Append a FENCE instruction with every predecessor and successor bit set."""

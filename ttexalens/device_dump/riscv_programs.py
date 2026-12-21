@@ -112,7 +112,7 @@ class StoreStateProgram:
         writer.append_lw(T1, ZERO, variables_address + VARIABLE_SAVED_T1)
         writer.append_sw(T1, T0, 4 * T1)
         for slot, csr in enumerate(csrs.values()):
-            writer.append_csrr(T1, csr)
+            writer.append_csrrs(T1, csr, ZERO)
             writer.append_sw(T1, T0, OUTPUT_CSRS + 4 * slot)
 
         writer.append_load_constant_to_register(T2, private_memory.address.private_address)
