@@ -18,6 +18,7 @@ from ttexalens.hardware.quasar.functional_overlay_block import (
 from ttexalens.hardware.quasar.functional_overlay_registers import register_map as overlay_register_map
 from ttexalens.hardware.quasar.niu_registers import get_niu_register_base_address_callable, niu_register_map
 from ttexalens.hardware.quasar.noc_block import QuasarNocBlock
+from ttexalens.hardware.quasar.smn_registers import smn_register_map
 from ttexalens.hardware.quasar.tensix_debug import QuasarTensixDebug
 from ttexalens.hardware.risc_debug import RiscDebug
 from ttexalens.memory_map import MemoryMapBlockInfo
@@ -30,29 +31,34 @@ from ttexalens.register_store import (
 )
 
 
-def get_register_base_address_callable(noc_id: NocId) -> Callable[[RegisterDescription], DeviceAddress]:
-    # NIU registers are at TT_NOC_REG_MAP_BASE_ADDR from tt-metal's
-    # tt_metal/hw/inc/internal/tt-2xx/quasar/noc/tt_tensix_noc_overlay_reg.h.
-    get_niu_register_base_address = get_niu_register_base_address_callable(
-        DeviceAddress(noc_address=0x02000000, noc_id=noc_id)
-    )
-
+def get_register_base_address_callable(
+    get_noc_register_base_address: Callable[[RegisterDescription], DeviceAddress],
+) -> Callable[[RegisterDescription], DeviceAddress]:
     def get_register_base_address(register_description: RegisterDescription) -> DeviceAddress:
         if isinstance(
             register_description,
             (NocControlRegisterDescription, NocConfigurationRegisterDescription, NocStatusRegisterDescription),
         ):
-            return get_niu_register_base_address(register_description)
+            return get_noc_register_base_address(register_description)
         return get_overlay_register_base_address(register_description)
 
     return get_register_base_address
 
 
+# Each NOC's store has the overlay registers, read as in the overlay's store, and the NOC's own
+# registers, read through that NOC.
+# NOC0: the NIU registers, at TT_NOC_REG_MAP_BASE_ADDR from tt-metal's
+# tt_metal/hw/inc/internal/tt-2xx/quasar/noc/tt_tensix_noc_overlay_reg.h.
 register_store_noc_initialization = RegisterStore.create_initialization(
-    [overlay_register_map, niu_register_map], get_register_base_address_callable(NocId.NOC0)
+    [overlay_register_map, niu_register_map],
+    get_register_base_address_callable(
+        get_niu_register_base_address_callable(DeviceAddress(noc_address=0x02000000, noc_id=NocId.NOC0))
+    ),
 )
+# SYSTEM_NOC: the registers of the tile's SMN node, in the overlay at 0x03010000.
 register_store_smn_initialization = RegisterStore.create_initialization(
-    [overlay_register_map, niu_register_map], get_register_base_address_callable(NocId.SYSTEM_NOC)
+    [overlay_register_map, smn_register_map],
+    get_register_base_address_callable(lambda _: DeviceAddress(noc_address=0x03010000, noc_id=NocId.SYSTEM_NOC)),
 )
 
 
@@ -144,7 +150,8 @@ class QuasarFunctionalWorkerBlock(QuasarNocBlock):
 
     def get_register_store(self, noc_id: NocId | None = None, neo_id: int | None = None) -> RegisterStore:
         """
-        Registers of NEO neo_id. Without neo_id: the overlay registers, plus the NIU registers if noc_id is given.
+        Registers of NEO neo_id. Without neo_id: the overlay registers, plus, if noc_id is given, that NOC's own
+        registers: the NIU's for NOC0, the SMN node's for SYSTEM_NOC.
         """
         if neo_id is None and noc_id is not None:
             return super().get_register_store(noc_id)

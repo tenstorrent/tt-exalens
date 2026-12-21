@@ -217,6 +217,10 @@ class QuasarFunctionalOverlayBlock:
                 safe_to_read=True,
                 safe_to_write=True,
             ),
+            # The SMN node's NOC security registers
+            MemoryMapBlockInfo(
+                "overlay_smn_noc_sec", MemoryBlock(0x1000, DeviceAddress(noc_address=0x03018000)), safe_to_read=True
+            ),
             MemoryMapBlockInfo(
                 "overlay_bus_error_units", MemoryBlock(0x8000, DeviceAddress(noc_address=0x04000000)), safe_to_read=True
             ),

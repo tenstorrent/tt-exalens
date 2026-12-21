@@ -23,7 +23,7 @@ Options:
 Description:
     Displays NOC (Network on Chip) registers.
         • "noc" is a shortcut for "noc status".
-        • "noc status" prints status registers for transaction counters.
+        • "noc status" prints status registers for transaction counters (for SYSTEM_NOC on a Quasar Tensix tile: the SMN node's frame and error counters).
         • "noc all" prints all registers.
         • "noc register <reg-names>" prints specific register(s) by name.
         • "noc register --search <reg-pattern>" searches through all registers with the given wildcard pattern.
@@ -110,7 +110,8 @@ def get_noc_status_registers(
     loc: OnChipCoordinate, device: Device, noc_id: NocId
 ) -> dict[str, list[tuple[str, int, int]]]:
     """
-    Get all NOC status registers organized by groups.
+    Get all NOC status registers organized by groups: the transaction counters of an NIU, or the frame and
+    error counters of an SMN node, whichever the NOC's register store has.
 
     Args:
         loc: On-chip coordinate
@@ -120,7 +121,7 @@ def get_noc_status_registers(
     Returns:
         Dictionary of register groups, each containing list of (name, address, value) tuples
     """
-    register_groups = {
+    niu_register_groups = {
         "Transaction Counters (Sent)": {
             "nonposted write reqs sent": "NIU_MST_NONPOSTED_WR_REQ_SENT",
             "posted write reqs sent": "NIU_MST_POSTED_WR_REQ_SENT",
@@ -142,8 +143,27 @@ def get_noc_status_registers(
             "read resps sent": "NIU_SLV_RD_RESP_SENT",
         },
     }
+    smn_register_groups = {
+        "Frame Counters": {
+            "frames sent": "SMN_FRAME_CNT_SENT",
+            "frames received": "SMN_FRAME_CNT_RECEIVED",
+        },
+        "Error Counters": {
+            "frames with errors": "SMN_FRAME_ERR_CNT",
+            "ECC errors": "SMN_SLV_ECC_ERR_CNT",
+        },
+    }
 
     register_store = device.get_block(loc).get_register_store(noc_id)
+    register_names = set(register_store.get_register_names())
+    register_groups: dict[str, dict[str, str]] = next(
+        (
+            groups
+            for groups in (niu_register_groups, smn_register_groups)
+            if all(name in register_names for registers in groups.values() for name in registers.values())
+        ),
+        {},
+    )
     noc_registers: dict[str, list[tuple[str, int, int]]] = {group_name: [] for group_name in register_groups.keys()}
     for group_name, registers in register_groups.items():
         for register_desc, reg_name in registers.items():
@@ -163,11 +183,9 @@ def get_all_noc_registers(loc: OnChipCoordinate, device: Device) -> dict[str, li
     Returns:
         Dictionary of all register values for each NOC
     """
-    register_store_noc0 = device.get_block(loc).get_register_store(NocId.NOC0)
-    register_names = get_noc_register_names(register_store_noc0)  # We will get the same names for each NOC
-
     registers = {}
     for noc_id in device.available_nocs:
+        register_names = get_noc_register_names(device.get_block(loc).get_register_store(noc_id))
         registers[f"{noc_id.name} Registers"] = get_noc_registers(device, loc, noc_id, register_names)
 
     return registers
@@ -212,9 +230,10 @@ def display_noc_status_registers(
     """
     formatter.print_header(f"{noc_id.name} Status Registers", "bold")
     noc_registers = get_noc_status_registers(loc, device, noc_id)
-    grouping = [
-        ["Transaction Counters (Sent)", "Transaction Counters (Received)"],
-    ]
+    if not noc_registers:
+        util.ERROR(f"No status registers for {noc_id.name}")
+        return
+    grouping = [list(noc_registers.keys())]
 
     # Use the shared formatter API
     display_grouped_data(noc_registers, grouping, simple_print=simple_print)
@@ -295,6 +314,35 @@ def display_specific_noc_registers(
     elif not invalid_registers:
         # If no registers were found but none were invalid, it's likely an empty list
         util.ERROR(f"No register names provided for {noc_id.name}")
+
+
+def display_noc_registers_by_name(
+    loc: OnChipCoordinate, device: Device, reg_names: list[str], noc_ids: list[NocId], simple_print: bool = False
+) -> None:
+    """
+    Display registers by name for each NOC whose registers include them, and report the names no NOC has.
+
+    Args:
+        loc: On-chip coordinate
+        device: Device object
+        reg_names: List of register names to display
+        noc_ids: NOC identifiers
+        simple_print: Whether to use simplified output format
+    """
+    reg_names = [name for name in reg_names if name]
+    if not reg_names:
+        util.ERROR("No register names provided")
+        return
+    unknown_names = reg_names
+    for noc_id in noc_ids:
+        noc_register_names = get_noc_register_names(device.get_block(loc).get_register_store(noc_id))
+        names = [name for name in reg_names if name in noc_register_names]
+        if names:
+            display_specific_noc_registers(loc, device, names, noc_id, simple_print)
+        unknown_names = [name for name in unknown_names if name not in noc_register_names]
+    if unknown_names:
+        nocs = ", ".join(noc_id.name for noc_id in noc_ids)
+        util.ERROR(f"The following register names are invalid for {nocs}: {', '.join(unknown_names)}")
 
 
 def display_grouped_data(
@@ -389,13 +437,17 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
                 reg_names = []
                 # Populate reg_names from either <reg-names> or <reg-pattern>, depending on the presence of --search
                 if dopt.args["--search"] is not None:
-                    noc0_reg_store = device.get_block(loc).get_register_store(NocId.NOC0)
-                    all_reg_names = get_noc_register_names(noc0_reg_store)
+                    # Search the registers of each NOC shown: the NOCs of a device can have different registers
+                    all_reg_names: set[str] = set()
+                    for search_noc_id in noc_ids:
+                        register_store = device.get_block(loc).get_register_store(search_noc_id)
+                        all_reg_names.update(get_noc_register_names(register_store))
                     # Without --max, search returns the first 10 matches
-                    reg_names = search(all_reg_names, dopt.args["--search"], dopt.args["--max"])
+                    reg_names = search(sorted(all_reg_names), dopt.args["--search"], dopt.args["--max"])
                     if len(reg_names) == 0:
                         print("No matches found.")
-                        return []
+                        # Another location, of another block type, can have other registers
+                        continue
                 else:
                     # Parse the comma-separated register names
                     reg_names_str: str = dopt.args["<reg-names>"]
@@ -406,8 +458,7 @@ def run(cmd_text: str, context: Context, ui_state: UIState) -> list[dict[str, st
                     print(f"Displaying registers for {noc_ids[0].name}: {', '.join(reg_names)}")
                     display_specific_noc_registers(loc, device, reg_names, noc_ids[0], simple_print)
                 else:
-                    # Otherwise, display for each NOC of the device
-                    for register_noc_id in noc_ids:
-                        display_specific_noc_registers(loc, device, reg_names, register_noc_id, simple_print)
+                    # Otherwise, display for each NOC of the device that has the registers
+                    display_noc_registers_by_name(loc, device, reg_names, noc_ids, simple_print)
 
     return []
