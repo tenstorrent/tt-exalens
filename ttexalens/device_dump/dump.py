@@ -16,6 +16,7 @@ from ttexalens.memory_map import MemoryMapBlockInfo
 if TYPE_CHECKING:
     from ttexalens.device import Device
     from ttexalens.device_dump.core_state_capture import TileCore
+    from ttexalens.hardware.baby_risc_debug import BabyRiscDebug
 
 
 # Version of the tables that DumpFile writes.
@@ -117,6 +118,26 @@ class DumpFile:
                 None,
                 region.name,
                 noc_address(region),
+                region.memory_block.size,
+                status.value,
+                captured,
+            ),
+        )
+
+    def add_core_region(
+        self, core: BabyRiscDebug, region: MemoryMapBlockInfo, data: bytearray | memoryview | CaptureStatus
+    ) -> None:
+        """Adds a region that only a core reaches, at the address where `core` sees it: `data` is its bytes, or why
+        it has none."""
+        status, captured = (data, None) if isinstance(data, CaptureStatus) else (CaptureStatus.CAPTURED, data)
+        self.database.execute(
+            "INSERT INTO dump_device_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                self.device.id,
+                core.location.to_user_str(),
+                core.risc_info.risc_name,
+                region.name,
+                region.memory_block.address.private_address,
                 region.memory_block.size,
                 status.value,
                 captured,

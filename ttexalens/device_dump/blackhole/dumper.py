@@ -111,6 +111,12 @@ class BlackholeDumper(DeviceDumper):
         self.attempt("helper cores out of reset", lambda: self.helpers.release_from_reset(self.tiles_with_captured_l1))
         # The dump has stopped the cores, so it may read the interrupt registers that clear when read.
         self.attempt("Tensix registers", lambda: self.capture_tensix_registers(also_read=["pic_regs"]))
+        self.attempt(
+            "Tensix config registers",
+            lambda: self.capture_core_regions("brisc", ["config_regs", "t0_gprs", "t1_gprs", "t2_gprs"]),
+        )
+        # trisc0 reads Dst with 32-bit loads: the mapping it has while RISC_DEST_ACCESS_CTRL_SEC0_fmt is 0 or 1.
+        self.attempt("Tensix Dst", lambda: self.capture_core_regions("trisc0", ["dest"]))
         self.attempt("eth tiles", lambda: self.capture_tiles_by_readers("eth", leave_out=[]))
         self.attempt("eth cores", lambda: self.capture_cores("eth"))
         # A DRAM bank is 4 GiB, more than a reader's scratch holds.

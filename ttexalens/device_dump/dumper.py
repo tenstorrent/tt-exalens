@@ -205,6 +205,40 @@ class DeviceDumper:
             else:
                 self._read_regions(location, regions)
 
+    def capture_core_regions(self, core_name: str, names: list[str]) -> None:
+        """The core `core_name` of each Tensix tile copies the regions named in `names`, which only a core reaches,
+        from its own memory map into the scratch, and the tile sends the scratch to the host. The helper core does
+        it on every tile where it runs, another core where it stored its state."""
+        helpers = self.helpers
+        if core_name != helpers.core.risc_info.risc_name:
+            cores = self.tensix_core_capture.cores_by_name[core_name]
+            helpers = HelperCores(self.device, cores, self.helpers.next_program_address)
+        layout = ScratchLayout([], 0)
+        copies: list[Copy] = []
+        for region in helpers.core.risc_info.memory_map.blocks:
+            if region.name not in names:
+                continue
+            source = region.memory_block.address.private_address
+            assert source is not None
+            address = self.layout.scratch_address + layout.size
+            layout.regions.append(ScratchRegion(region, address))
+            copies.append(Copy(source, address, region.memory_block.size))
+            layout.size += round_up(region.memory_block.size, self.niu.SEND_ALIGNMENT)
+        tiles = helpers.tiles
+        scratch = self._send_scratch(helpers.run(copy_registers_code(copies), tiles, PROGRAM_TIMEOUT), layout)
+        # The helper core's next program goes after the other core's.
+        self.helpers.next_program_address = helpers.next_program_address
+        for tile_core in helpers.cores:
+            location = tile_core.risc_debug.location
+            status = CaptureStatus.TIMED_OUT if location in tiles else tile_core.status
+            assert status is not None
+            data = scratch.get(location, status)
+            for scratch_region in layout.regions:
+                start = scratch_region.address - self.layout.scratch_address
+                end = start + scratch_region.region.memory_block.size
+                captured: memoryview | CaptureStatus = data if isinstance(data, CaptureStatus) else data[start:end]
+                self.dump.add_core_region(tile_core.risc_debug, scratch_region.region, captured)
+
     def capture_tiles_by_readers(self, block_type: str, leave_out: list[str]) -> None:
         """Tensix tiles read the L1 and registers of the tiles of another type into their scratch, one reader per
         tile, and send it to the host. The reader's helper core issues the reads, so a read that is never answered

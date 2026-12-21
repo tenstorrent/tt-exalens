@@ -106,7 +106,7 @@ class TestDeviceDump(unittest.TestCase):
                 where = location.to_user_str()
                 rows = self.database.execute(
                     "SELECT RISC, Size, Status, LENGTH(Data) FROM dump_device_memory "
-                    "WHERE Location = ? AND RISC IS NOT NULL ORDER BY RISC",
+                    "WHERE Location = ? AND Region = 'data_private_memory' ORDER BY RISC",
                     (where,),
                 ).fetchall()
                 self.assertEqual([row[0] for row in rows], sorted(device.get_block(location).risc_names), where)

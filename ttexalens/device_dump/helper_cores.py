@@ -80,7 +80,8 @@ class HelperCores:
             return []
         done_address = self.next_program_address
         program = run_once_code(code, done_address)
-        self.next_program_address += round_up(4 + 4 * len(program), self.CODE_ALIGNMENT)
+        # One block stays unused after each program: a program in the block right after another's final loop did not run.
+        self.next_program_address += round_up(4 + 4 * len(program), self.CODE_ALIGNMENT) + self.CODE_ALIGNMENT
         if self.next_program_address > self.l1_end:
             raise TTException("The dump's programs do not fit in L1.")
         done = self.noc_offset + done_address
