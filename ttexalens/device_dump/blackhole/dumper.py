@@ -32,6 +32,10 @@ NCRISC_INTERRUPT_NUMBER = 31
 # Seconds the ncriscs get to take their interrupt.
 INTERRUPT_TIMEOUT = 0.1
 
+# The CSRs that a debug-hardware flush resets, measured on bh-50 (tt-exalens#1371). A flush is how the debug hardware
+# sends a halted core to its state program, so the dump reads these through the debug hardware first.
+CSRS_RESET_BY_FLUSH = ["cfg0", "mcycle", "mcycleh", "minstret", "minstreth", "intp_restore_pc"]
+
 # The CSRs that every core stores. No 0x3xx CSR: reading one inside an interrupt handler makes the core return from
 # the interrupt.
 CSRS = {
@@ -82,6 +86,7 @@ class BlackholeDumper(DeviceDumper):
             BlackholeNiuRequests(device),
             csrs=CSRS,
             interrupted_pc_csr="intp_restore_pc",
+            csrs_reset_by_flush=CSRS_RESET_BY_FLUSH,
             helper_core_name="brisc",
             layout=TENSIX_L1_LAYOUT,
         )

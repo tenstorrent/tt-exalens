@@ -63,6 +63,7 @@ class CoreStateCapture:
         why a tile has none."""
         self.debug = MultiTileCoreDebug(device)
         self.locations = locations
+        self.csrs = csrs
         self.read_memory = read_memory
         self.tile_cores: list[TileCore] = []
         self.cores_by_name: dict[str, list[TileCore]] = {}
@@ -136,11 +137,12 @@ class CoreStateCapture:
             running = [tile_core.risc_debug.location for tile_core in tile_cores if tile_core.status is None]
             self.debug.halt(running, self.core(name))
 
-    def capture(self, interrupted_pc_csr: str) -> None:
+    def capture(self, interrupted_pc_csr: str, csrs_reset_by_flush: list[str]) -> None:
         """Every core stores its own state, and read_memory brings it to the host. The programs must be loaded
         (load_programs), the cores with debug hardware halted (halt) and those without it waiting in their program
         already; the debug hardware sends the halted cores to theirs. `interrupted_pc_csr` names the CSR that holds
-        the pc of a core that an interrupt sent to its program."""
+        the pc of a core that an interrupt sent to its program. The debug hardware sends a core to its program with
+        a flush, which resets `csrs_reset_by_flush`, so those are read through the debug hardware first."""
         for name, tile_cores in self.cores_by_name.items():
             if self.core(name).debug_hardware is None:
                 continue
@@ -151,8 +153,12 @@ class CoreStateCapture:
                     tile_core.status = CaptureStatus.NOT_HALTED
                 else:
                     tile_core.registers["pc"] = tile_core.risc_debug.get_pc()
-            ready = [tile_core.risc_debug.location for tile_core in tile_cores if tile_core.status is None]
-            self.debug.continue_at(ready, self.core(name), self.programs[name].code_address)
+            ready = [tile_core for tile_core in tile_cores if tile_core.status is None]
+            locations = [tile_core.risc_debug.location for tile_core in ready]
+            for csr in csrs_reset_by_flush:
+                for tile_core, value in zip(ready, self.debug.read_csr(locations, self.core(name), self.csrs[csr])):
+                    tile_core.registers[csr] = value
+            self.debug.continue_at(locations, self.core(name), self.programs[name].code_address)
         tiles = self._tiles_to_capture()
         for program in self.programs.values():
             program.let_cores_store_state(tiles)
@@ -182,9 +188,10 @@ class CoreStateCapture:
                 if state is None:
                     tile_core.status = CaptureStatus.TIMED_OUT
                     continue
-                state.registers["pc"] = tile_core.registers.get("pc", state.registers[interrupted_pc_csr])
+                state.registers["pc"] = state.registers[interrupted_pc_csr]
                 tile_core.status = CaptureStatus.CAPTURED
-                tile_core.registers = state.registers
+                # What the debug hardware read before the flush replaces what the program stored after it.
+                tile_core.registers = state.registers | tile_core.registers
                 tile_core.private_memory = state.private_memory
 
     def _tiles_to_capture(self) -> list[OnChipCoordinate]:

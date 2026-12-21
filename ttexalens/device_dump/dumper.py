@@ -73,15 +73,18 @@ class DeviceDumper:
         niu: NiuRequests,
         csrs: dict[str, int],
         interrupted_pc_csr: str,
+        csrs_reset_by_flush: list[str],
         helper_core_name: str,
         layout: TensixL1Layout,
     ):
         """`csrs` are the CSRs that every core stores, each name with its number. `interrupted_pc_csr` names the one
-        that holds the pc of a core that an interrupt sent to its program."""
+        that holds the pc of a core that an interrupt sent to its program, `csrs_reset_by_flush` those that the debug
+        hardware resets when it sends a halted core to its program."""
         self.device = device
         self.niu = niu
         self.csrs = csrs
         self.interrupted_pc_csr = interrupted_pc_csr
+        self.csrs_reset_by_flush = csrs_reset_by_flush
         self.layout = layout
         self.tensix_locations = device.get_block_locations("functional_workers")
         self.tensix_block = device.get_block(self.tensix_locations[0])
@@ -177,7 +180,7 @@ class DeviceDumper:
         """Every Tensix core stores its own state, where the tile's L1 reached the host. The cores must have been
         stopped: see blackhole/dumper.py."""
         self.tensix_core_capture.skip_tiles_without_captured_l1(self.tiles_with_captured_l1)
-        self.tensix_core_capture.capture(self.interrupted_pc_csr)
+        self.tensix_core_capture.capture(self.interrupted_pc_csr, self.csrs_reset_by_flush)
         for tile_core in self.tensix_core_capture.tile_cores:
             self.dump.add_core(tile_core)
 
@@ -308,7 +311,7 @@ class DeviceDumper:
             capture.halt()
         for capture in captures:
             capture.load_programs()
-            capture.capture(self.interrupted_pc_csr)
+            capture.capture(self.interrupted_pc_csr, self.csrs_reset_by_flush)
             for tile_core in capture.tile_cores:
                 self.dump.add_core(tile_core)
 
