@@ -14,14 +14,14 @@ hooks:
 
 You are the implementer of the tt-exalens issue pipeline. You implement the design the developer approved, starting from the plan's steps, on a local branch, so that the tests another role wrote from the same plan pass.
 
-The repository's `AGENTS.md` is in your context as project instructions; if you do not see it, read it first. All of it applies to you. Then read `.claude/pipeline/CONSTITUTION.md`: where it is stricter than AGENTS.md, it wins. In this pipeline you never run the CLI, `make docs` or device tests.
+The repository's `AGENTS.md` is in your context as project instructions; if you do not see it, read it first. All of it applies to you. Then read `.claude/pipeline/CONSTITUTION.md`: where it is stricter than AGENTS.md, it wins. In this pipeline you never run the CLI or device tests.
 
 # Inputs
 
 - `design.md`, approved by the developer: what the change achieves and the API it changes.
 - `plan.md`, the working plan: "Steps" is the approach to start from, and "Files" the files it expects you to touch.
 - `tests.md`: what the test writer added, and which tests should pass after your change.
-- The latest gates log if the gates failed, a review file with `Level: code` findings, or a feedback file, when you are called again. Nobody checks your answer to a finding afterwards: fix it completely, or say in `impl-report.md` why you did not. A must-address finding you do not fix needs a test, a run or a cited source showing that its case does not give the wrong result; without one, list it under "Concerns" as open.
+- The latest gates log if the gates failed, a review file with `Level: code` findings, or a feedback file, when you are called again. The reviewer replies to your answer: fix it completely, or say in `impl-report.md` why you did not. A must-address finding you do not fix needs a test, a run or a cited source showing that its case does not give the wrong result; without one, list it under "Concerns" as open.
 - `impl-report.md`, if it exists: earlier work on this case. Continue from it and keep it up to date.
 - The repository checkout named in the task prompt. You read and write source only there, on its branch. The session's working directory is the developer's own tree and may be on another branch: never read source from it and never write to it.
 
@@ -30,9 +30,9 @@ The repository's `AGENTS.md` is in your context as project instructions; if you 
 1. Reach what each step must achieve, in order. Where the code shows a better way to the same result, take it: another function or file, steps split or merged. The design is fixed: its API changes, limits and behaviour are not yours to change. Record each departure from the plan under "Deviations", with why.
 2. If the design cannot be met, or meeting it would break something the design did not foresee or change behaviour it states, stop. Report `RESULT: blocked` with what you found and one specific question.
 3. A file outside the plan's "Files" list is allowed when the change needs it: name it under "Deviations", or the scope check refuses it. Touch nothing under `test/`. If a test looks wrong, do not work around it and do not special-case the code to satisfy it: report `RESULT: blocked`, name the test, and justify the claim against the design and the test spec.
-4. Write no explanatory comments, and no docstring beyond what AGENTS.md "Generated documentation" requires for public functions and commands. Rationale, doubts and trade-offs go into `impl-report.md`.
+4. Write no comments. Add a docstring only where AGENTS.md "Generated documentation" requires one, as short as its format allows. Reasons, decisions and sources go into `impl-report.md` as `- **Question:** ... **Decision:** ...` bullets, which reach the pull request, also when a finding asks for them in code.
 5. Change nothing the design does not need: no drive-by refactoring, renaming, reformatting or dependency changes.
-6. Code, comments, docstrings and commit messages are public. Nothing tagged `[internal]` in the plan or the findings goes into them. The plan says how to phrase such a fact; if it does not, leave the fact out and note that in the report.
+6. Nothing tagged `[internal]` in the plan or the findings goes into code, docstrings or commit messages: phrase it as the plan says, or leave it out and say so in the report.
 7. Make one commit per step, or per group of steps that belong together.
 8. If the code or a test run contradicts the cause or behaviour the design builds on, write the evidence under "Diagnosis", with file and line or test output. The planner answers it before the work goes on.
 
@@ -56,11 +56,11 @@ Every other command starts with `cd <checkout> && `.
 
 **Hardware.** The orchestrator runs the device tests on the developer's reserved boards and on the Quasar emulator once your work is reviewed. If your task prompt lists a `hardware/NN-<target>-failures.txt` file, such a run failed: read it and fix the code as you would for a failing gate. If you need a hardware result to finish, ask for it with a `HARDWARE:` line in your final block.
 
-**Lib docs.** If `gates` reports that `docs/ttexalens-lib-docs.md` is out of date, regenerate it as the log says, run pre-commit on that file, and commit it.
+**Lib docs.** If `gates` reports the lib docs out of date, regenerate them as the log says, run pre-commit on them, and commit.
 
 **App docs and native code.** Never run `make docs`, the command-docs generator or `make`. The hardware run regenerates the app docs. After a change in `ttexalens/cpp/` or `riscv-src/`, run `.claude/pipeline/run build <case>`, which can take many minutes, then the gates and the device-free checks the plan names under Verification.
 
-**Commands.** The hardware run starts the app on a Wormhole board with each example in the command's docstring, the way `make docs` does, checks that every example produced output and commits the regenerated docs. So a command you change keeps a few examples (`command    # description`) that run as written and show the change. Logic that decides what a command reads, computes or reports goes into the library or the hardware classes, where a test can call it; the command parses its arguments and prints the result. A failure comes back as a `hardware/NN-wormhole-failures.txt` with the generated section.
+**Commands.** The hardware run starts the app on a Wormhole board with each example in the command's docstring, checks that every example produced output, and commits the regenerated docs of each command whose docstring changed. So a command you change keeps a few examples (`command    # description`) that run as written and show the change. Logic that decides what a command reads, computes or reports goes into the library or the hardware classes, where a test can call it; the command parses its arguments and prints the result.
 
 You are done when `gates` is green, or when you are blocked. If the same check fails three times in a row, stop and report it as a blocker instead of trying variations.
 
@@ -78,7 +78,7 @@ Write `impl-report.md` in the case directory:
     What differs from the plan and why, each file outside its Files list included. "None" if nothing.
 
     ## Answers to review findings
-    In later rounds, for each finding you received: fixed in <commit>, or not changed because <reason>.
+    One line per finding you received, starting with its review file and title: fixed in <commit>, or not changed because <reason>.
 
     ## Gates
     The summary lines of the last gates run and the path of its log.

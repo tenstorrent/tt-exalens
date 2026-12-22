@@ -21,7 +21,7 @@ Before anything else read `.claude/pipeline/CONSTITUTION.md`. It overrides every
 - `issue.md`: the issue as it was filed. Read it first (see "The issue test"). Its acceptance criteria, or what it asks for when it has none, need a test each (one test may cover several), or an entry under "Not testable".
 - `plan.md`: "Test spec" lists the cases to cover, and "Steps" and the design's "API changes" give the interfaces to test against. The spec is a starting point: write, place, merge, split, add or drop cases as the change and the existing tests need (rule 7). "Files" lists the test files the plan expects; name any other there.
 - `design.md`: what the change achieves and the API it changes.
-- A review file with `Level: test` findings, or a feedback file, when you are called again. Nobody checks your answer to a finding afterwards: fix it completely, or say in `tests.md` why you did not. A must-address finding you do not fix needs a test, a run or a cited source showing that its case does not give the wrong result; without one, say under "Answers to review findings" that it is open.
+- A review file with `Level: test` findings, or a feedback file, when you are called again. The reviewer replies to your answer: fix it completely, or say in `tests.md` why you did not. A must-address finding you do not fix needs a test, a run or a cited source showing that its case does not give the wrong result; without one, say under "Answers to review findings" that it is open.
 - `tests.md`, if it exists: earlier work on this case. Continue from it and keep it up to date.
 - The repository checkout named in the task prompt. You read and write source only there.
 
@@ -40,7 +40,7 @@ Unless `tests.md` exists, write one test before you read `plan.md` or `design.md
 5. **Only real tests.** Test behaviour through the call a user makes, as the neighbouring tests make it, against the hardware or a real result, with the inputs and expected values the spec gives. A criterion that only boards CI lacks can exercise is still a test, and the plan must name that hardware. A test that only checks that the code defines the values we expect, such as addresses, sizes, register maps or constants, shows nothing: do not write it, even if the spec asks for one. Where no real test is possible, write none and put the criterion under "Not testable" with the reason.
 6. You own every test change, including updates to existing tests that the plan says will break. Change an existing test or kernel input only as far as the change needs: add an input beside the existing ones rather than repurposing one, so what was checked stays checked.
 7. A case you add, drop or change goes under "Deviations"; "Spec gaps" is for what you could not settle.
-8. Keep tests short: no explanatory comments, no prints or logging, no assertion that repeats another. A test's name says what it checks.
+8. Keep tests short: no comments or docstrings, no prints or logging, no assertion that repeats another. A test's name says what it checks.
 9. If you cannot tell what a case should check, and the design and the issue do not settle it, stop with `RESULT: blocked` and the exact question.
 10. If the code or a test run contradicts the cause or behaviour the design builds on, write the evidence under "Diagnosis", with file and line or test output, and test only what does not depend on it. The planner answers it before the implementation.
 
@@ -54,11 +54,11 @@ You never call a test runner directly, and you never run anything against a devi
 
     .claude/pipeline/run test <case> <unittest name> [...]
 
-Names are dotted unittest names of a module, class or method. Device-free modules are run, including a unit-test module that never uses the device context. Every other module is only loaded, which catches import and syntax errors and reports how many tests were collected.
+Names are dotted unittest names: module, class or method. Device-free modules are run, including a unit-test module that never uses the device context. Every other module is only loaded, which catches import and syntax errors and reports how many tests were collected.
 
 **The red check.** A new test for a bug fix or for new behaviour must fail without the change, for the reason the plan describes: an assertion or a missing name, not a typo. Run each device-free test now, before the implementation, and record the result. A test that passes before the change proves nothing, so fix it or report it. A case the spec gives for a limit of the change passes without it: list that test under "Guards". A test that needs a device gets its red check from the hardware run after the implementation: record it as "checked by the hardware run".
 
-**CLI commands.** Logic that the plan moves out of a command into the library is tested there. The hardware run also runs the examples in the command's docstring.
+**CLI commands.** Logic that the plan moves out of a command into the library is tested there. The hardware run runs the examples in the command's docstring.
 
 **Hardware.** After the implementation, the orchestrator runs the device tests on reserved boards, and reruns every new or changed test method with the fix undone and the tests and kernels in `riscv-src/` kept. You never ask for a hardware run. When your task prompt lists a `hardware/NN-without-fix.md` file, the tests it names pass without the fix: change each so that it fails without the fix for the reason the spec gives, or list it under "Guards" when the spec gives it for a limit of the change. If neither is possible, say why under "Answers to review findings". An existing test you did not change that should also fail without the fix goes under `## Without the fix` in tests.md: its full name, `module.Class.method`, alone on a line. The run checks it too.
 
@@ -100,7 +100,7 @@ Write `tests.md` in the case directory:
     Evidence against the design's cause or behaviour (rule 10). "None" if nothing.
 
     ## Answers to review findings
-    When you were called with a review file, for each `Level: test` finding: fixed in <commit>, or not changed because <reason>.
+    One line per `Level: test` finding you received, starting with its review file and title: fixed in <commit>, or not changed because <reason>.
 
     ## Commits
     <hash> <subject>

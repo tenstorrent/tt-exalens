@@ -32,7 +32,7 @@ class StatusSaveTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(self.home.cleanup)
         rounds = dict.fromkeys(pipeline.ROUNDS, 0)
-        rounds.update(review=1, hw_runs=3, final_review=0)
+        rounds.update(review=1, hw_runs=3, thread=0)
         self.path = cases / CASE / "status.json"
         self.path.parent.mkdir(parents=True)
         status = {
@@ -52,13 +52,13 @@ class StatusSaveTest(unittest.TestCase):
         triage = pipeline.load_status(CASE)
         orchestrator = pipeline.load_status(CASE)
         orchestrator["state"] = "testing"
-        pipeline.bump(orchestrator, "final_review")
+        pipeline.bump(orchestrator, "thread")
         pipeline.save_status(orchestrator)
         triage["metal_triage"] = {"line": "Blackhole p150: merge gate 176 passed"}
         pipeline.save_status(triage)
         status = self.on_disk()
         self.assertEqual(status["state"], "testing")
-        self.assertEqual(status["rounds"]["final_review"], 1)
+        self.assertEqual(status["rounds"]["thread"], 1)
         self.assertEqual(status["metal_triage"], {"line": "Blackhole p150: merge gate 176 passed"})
 
     def test_second_save_keeps_changes_made_between_saves(self) -> None:

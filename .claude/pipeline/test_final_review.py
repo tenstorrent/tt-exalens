@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of the final outside review's diff. Run: python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'"""
+"""Tests of a code reviewer's reply diff: the changes since its last look.
+Run: python3 -m unittest discover -s .claude/pipeline -p 'test_*.py'"""
 
 from __future__ import annotations
 
@@ -20,8 +21,8 @@ import pipeline  # noqa: E402
 CASE = "20261215-final-review"
 
 
-class FinalReviewDiffTest(unittest.TestCase):
-    """A final outside review reads only the changes made since the last finished outside review."""
+class LastLookDiffTest(unittest.TestCase):
+    """A reviewer's reply reads only the changes made since its last finished review or reply."""
 
     def setUp(self) -> None:
         temporary = Path(tempfile.mkdtemp())
@@ -57,8 +58,9 @@ class FinalReviewDiffTest(unittest.TestCase):
             stream.write(json.dumps({**event, "head": head, "output": str(output)}) + "\n")
 
     def test_the_patch_holds_only_the_changes_since_the_last_review(self) -> None:
-        since, last = pipeline.final_review_base(CASE)
-        self.assertEqual((since, last), (self.reviewed, str(self.review)))
+        self.assertEqual(pipeline.last_look(CASE, "outside"), (self.reviewed, self.review))
+        since = pipeline.changes_since(CASE, "outside")
+        self.assertEqual(since, self.reviewed)
         patch = pipeline.write_diff(CASE, since).read_text()
         self.assertIn("fixed.py", patch)
         self.assertNotIn("reviewed.py", patch)
@@ -69,26 +71,62 @@ class FinalReviewDiffTest(unittest.TestCase):
         unfinished = self.case / "review" / "02-outside.md"
         unfinished.touch()
         self.spawned(pipeline.git(self.checkout, "rev-parse", "HEAD"), unfinished)
-        self.assertEqual(pipeline.final_review_base(CASE), (self.reviewed, str(self.review)))
+        self.assertEqual(pipeline.last_look(CASE, "outside"), (self.reviewed, self.review))
+
+    def test_a_reply_is_a_look_and_the_other_thread_is_not(self) -> None:
+        head = pipeline.git(self.checkout, "rev-parse", "HEAD")
+        reply = self.case / "review" / "02-outside-reply.md"
+        reply.write_text("# Reply\n\nOpen: 0\n")
+        self.spawned(head, reply)
+        other = self.case / "review" / "03-diff-reply.md"
+        other.write_text("# Reply\n\nOpen: 0\n")
+        self.spawned(self.reviewed, other)
+        self.assertEqual(pipeline.last_look(CASE, "outside"), (head, reply))
+        self.assertEqual(pipeline.last_look(CASE, "diff"), (self.reviewed, other))
 
     def test_a_review_of_the_head_or_of_another_history_gives_the_whole_diff(self) -> None:
         head = pipeline.git(self.checkout, "rev-parse", "HEAD")
         self.spawned(head, self.review)
-        self.assertEqual(pipeline.final_review_base(CASE), ("", ""))
+        self.assertEqual(pipeline.changes_since(CASE, "outside"), "")
         self.spawned("0" * 40, self.review)
-        self.assertEqual(pipeline.final_review_base(CASE), ("", ""))
+        self.assertEqual(pipeline.changes_since(CASE, "outside"), "")
 
-    def test_an_app_docs_commit_after_the_review_needs_a_final_review(self) -> None:
+    def test_an_app_docs_commit_is_a_change_the_reviewer_reads(self) -> None:
         reviewed = pipeline.git(self.checkout, "rev-parse", "HEAD")
-        self.spawned(reviewed, self.review)
-        self.assertEqual(pipeline.final_review_missing(CASE), "")
         (self.checkout / "docs").mkdir()
         docs = self.commit(pipeline.APP_DOCS, "app docs")
         status = json.loads((self.case / "status.json").read_text())
         (self.case / "status.json").write_text(json.dumps({**status, "app_docs": {"head": docs}}))
-        self.assertEqual(pipeline.final_review_missing(CASE), docs)
-        self.assertTrue(pipeline.covers(pipeline.load_status(CASE), self.checkout, reviewed))
+        status = pipeline.load_status(CASE)
+        self.assertFalse(pipeline.covers(status, self.checkout, reviewed, app_docs=False))
+        self.assertTrue(pipeline.covers(status, self.checkout, reviewed))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatedDecisionsTest(unittest.TestCase):
+    """The outside reviewer sees the sources the pull request states, since code carries none."""
+
+    def setUp(self) -> None:
+        temporary = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temporary)
+        patcher = mock.patch.object(pipeline, "CASES", temporary)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.case = temporary / CASE
+        self.case.mkdir()
+        self.status = {"id": CASE}
+        (self.case / "status.json").write_text(json.dumps(self.status))
+
+    def test_the_design_sources_reach_the_outside_reviewer(self) -> None:
+        source = "- TMP_LO holds bits 0-15: https://example.com/ckernel_gpr_map.h#L34"
+        (self.case / "design.md").write_text(f"# Design\n\n## API changes\nNone.\n\n## Hardware facts\n{source}\n")
+        stated = pipeline.stated_decisions(self.status)
+        self.assertIn("# Sources", stated)
+        self.assertIn(source, stated)
+
+    def test_nothing_to_state_writes_no_file(self) -> None:
+        (self.case / "design.md").write_text("# Design\n\n## API changes\nNone.\n")
+        self.assertEqual(pipeline.stated_decisions(self.status), "")

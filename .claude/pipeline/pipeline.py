@@ -63,12 +63,12 @@ ROUNDS = (
     "shaper_questions",
     "investigation",
     "plan_revisions",
+    "thread",
     "test_retries",
     "fixes",
     "review",
     "hw_runs",
     "red",
-    "final_review",
 )
 MODES = ("guided", "auto")
 TRANSITIONS: dict[str, tuple[str, ...]] = {
@@ -98,7 +98,11 @@ REQUESTERS = {
     "planner": ("planning",),
     "reviewer": ("planning", "plan_review", "reviewing"),
 }
-REVIEW_MODES = {"plan": ("planning", "plan_review"), "diff": ("reviewing",)}
+REVIEW_MODES = {
+    "plan": ("planning", "plan_review"),
+    "reply": ("planning", "reviewing", "implementing"),
+    "diff": ("reviewing",),
+}
 # plan_candidates in the config: two planners write a design each, to these briefs, and the plan reviewer picks one
 CANDIDATES = ("a", "b")
 BRIEFS = {
@@ -156,17 +160,18 @@ NEXT = {
     "new-case --issue-file; then take-issue",
     "issue_ready": "the issue is taken as it is; advance planning and start the planner",
     "planning": "spawn planner; relay its questions to investigators; critique (spawn reviewer --mode plan), "
-    "the planner answers it once; advance plan_review",
+    "then the planner answers and the reviewer replies (--mode reply) until nothing is open; advance plan_review",
     "plan_review": "Gate A: show design.md and its hash; on feedback advance planning; on approval approve plan <hash>",
     "plan_approved": "advance testing (verdict full) or write report.md and advance report_ready (verdict plan-only)",
     "testing": "spawn test-writer; then advance implementing",
     "implementing": "spawn implementer; then gates and scope-check; then advance reviewing if the review round "
-    "is still open, otherwise the final outside review if the branch changed since the last one (spawn "
-    "outside-reviewer), hw-test, triage when hw-test asks for it, write report.md and pr-text.md, run pr, advance "
-    "report_ready",
-    "reviewing": "spawn reviewer --mode diff and, at the same time, outside-reviewer; their comments are addressed once "
-    "(test writer, implementer), then the final outside review if the branch changed, hw-test, triage when hw-test "
-    "asks for it, report.md, pr-text.md, pr, advance report_ready. No second round unless the developer asks",
+    "is still open, otherwise both reviewers reply (spawn reviewer --mode reply, spawn outside-reviewer, each with "
+    "--resume) until nothing is open, hw-test, triage when hw-test asks for it, a last reply from each reviewer the "
+    "branch changed after, write report.md and pr-text.md, run pr, advance report_ready",
+    "reviewing": "spawn reviewer --mode diff and, at the same time, outside-reviewer; the roles answer their findings "
+    "(test writer, implementer) and both reviewers reply until nothing is open, then hw-test, triage when hw-test "
+    "asks for it, a last reply from each reviewer the branch changed after, report.md, pr-text.md, pr, advance "
+    "report_ready. No second round unless the developer asks",
     "report_ready": "Gate B: show report.md and its hash; on approval approve result <hash>. "
     "Another review only when the developer asks: advance reviewing --again",
     "closed": "done; /fix-ci starts another iteration",
@@ -182,17 +187,19 @@ NEXT = {
 AUTO_NEXT = {
     "shaping": "take-issue for an issue file; for a GitHub issue fetch-issue, advance triage and start the triager",
     "issue_ready": "advance planning and start the planner",
-    "planning": "start or continue the planner and carry its questions; critique once (spawn reviewer --mode plan); "
-    "validate-design; advance plan_review",
+    "planning": "start or continue the planner and carry its questions; critique (spawn reviewer --mode plan), then "
+    "the planner answers and the reviewer replies (--mode reply) until nothing is open; validate-design; advance "
+    "plan_review",
     "plan_review": "hash plan, then approve plan <hash> --by auto",
     "plan_approved": "advance testing; if the checkout is not ready, run build first (in the background)",
     "testing": "start the test writer, then advance implementing",
     "implementing": "start the implementer, then gates and scope-check; then advance reviewing, or after the review "
-    "round the final outside review if the branch changed since the last one, hw-test (in the background), triage "
-    "when hw-test asks for it, write report.md and pr-text.md, run pr and advance report_ready",
-    "reviewing": "start the reviewer --mode diff and the outside reviewer together, or route their findings once; then "
-    "the final outside review if the branch changed, hw-test (in the background), triage when hw-test asks for it, "
-    "report.md, pr-text.md, pr, advance report_ready",
+    "round both reviewers' replies until nothing is open, hw-test (in the background), triage when hw-test asks for "
+    "it, a last reply from each reviewer the branch changed after, write report.md and pr-text.md, run pr and advance "
+    "report_ready",
+    "reviewing": "start the reviewer --mode diff and the outside reviewer together, or route their findings; the "
+    "reviewers reply until nothing is open; then hw-test (in the background), triage when hw-test asks for it, a last "
+    "reply from each reviewer the branch changed after, report.md, pr-text.md, pr, advance report_ready",
     "report_ready": "hash result, then approve result <hash> --by auto",
     "triage": "start the triager and carry its questions once; then take-issue (feature or bug-confirmed) or "
     "advance rejected (bug-unconfirmed or bug-fixed), which ends the run",
@@ -212,8 +219,6 @@ AUTO_CAP = {
     "failures for the report.",
     "hw_runs": "Auto mode: no more hardware runs in this iteration. Go on with the results of the last run: the next "
     "advance records what they miss.",
-    "final_review": "The branch had its final reviews. Go on with the next advance, and name in the report's "
-    "Review section the changes made after the last one.",
     "red": "The test writer had its round for tests that pass without the fix. Go on with advance report_ready: the "
     "report's Without the fix line names them.",
 }
@@ -1046,6 +1051,25 @@ def decisions_markdown(decisions: list[tuple[str, str, str]], files: bool = Fals
     )
 
 
+def design_sources(case: Path) -> str:
+    """The design's "Hardware facts": the sources the pull request states unless pr-text.md has its own."""
+    design = case / "design.md"
+    return sections(body_of(design.read_text())).get("Hardware facts", "").strip() if design.is_file() else ""
+
+
+def stated_decisions(status: Status) -> str:
+    """The outside reviewer's decisions file: what the pull request description states, or "" if nothing."""
+    public, _ = public_decisions(status)
+    sources = design_sources(case_dir(status["id"]))
+    if not public and not sources:
+        return ""
+    text = "# Decisions\n\nThe decisions the pull request description states, each with its reason.\n\n"
+    text += (decisions_markdown(public) or "None.") + "\n"
+    if sources:
+        text += f"\n# Sources\n\nWhere the pull request description says the hardware facts come from.\n\n{sources}\n"
+    return tidy(text)
+
+
 def public_decisions(status: Status) -> tuple[list[tuple[str, str, str]], int]:
     """The decisions that may go into the pull request, and how many were held back as internal."""
     decisions = case_decisions(status["id"])
@@ -1711,9 +1735,10 @@ def open_design_findings(case_id: str) -> list[str]:
     has not returned since they were written. In auto mode the planner decides them, and none waits for the developer
     at Gate B."""
     case, started = case_dir(case_id), review_round_start(case_id)
+    patterns = ("review/*-diff.md", "review/*-outside.md", "review/*-diff-reply.md", "review/*-outside-reply.md")
     reviews = [
         path
-        for path in map(Path, existing(case, "review/*-diff.md", "review/*-outside.md"))
+        for path in map(Path, existing(case, *patterns))
         if path.stat().st_size > 0 and path.stat().st_mtime >= started
     ]
     design = [path for path in reviews if re.search(r"^\W*Level:\W*design\b", path.read_text(), re.M | re.I)]
@@ -1726,6 +1751,84 @@ def open_design_findings(case_id: str) -> list[str]:
             if datetime.datetime.fromisoformat(entry["time"]).timestamp() >= written:
                 return []
     return [str(path) for path in design]
+
+
+FINDING_COUNTS = re.compile(r"Must-address:\s*(\d+)\s+Respond-or-justify:\s*(\d+)", re.I)
+REPLY_OPEN = re.compile(r"^\W*Open:\W*(\d+)", re.M | re.I)
+
+
+def file_number(path: Path) -> int:
+    match = re.match(r"(\d+)-", path.name)
+    return int(match.group(1)) if match else 0
+
+
+def thread_files(case: Path) -> tuple[Path | None, list[Path]]:
+    """The thread on the last plan review: the review, and the reviewer's written replies to the planner's answers.
+    No thread once a code or outside review came after it, or when it holds no must-address or respond-or-justify
+    finding."""
+    plans = [Path(path) for path in written(case, "review/*-plan.md")]
+    if not plans:
+        return None, []
+    review = plans[-1]
+    later = [Path(path) for path in written(case, "review/*-diff.md", "review/*-outside.md")]
+    counts = FINDING_COUNTS.search(review.read_text())
+    if any(file_number(path) > file_number(review) for path in later) or (
+        counts and int(counts.group(1)) + int(counts.group(2)) == 0
+    ):
+        return None, []
+    replies = [Path(path) for path in written(case, "review/*-reply.md")]
+    replies = [path for path in replies if re.fullmatch(r"\d+-reply\.md", path.name)]
+    return review, [path for path in replies if file_number(path) > file_number(review)]
+
+
+def still_open(reply: Path) -> int:
+    """How many findings a reply keeps open: its Open line, or else its lines marked open."""
+    text = reply.read_text()
+    match = REPLY_OPEN.search(text)
+    return int(match.group(1)) if match else len(re.findall(r"^\s*-\s.*:\s*open\b", text, re.M | re.I))
+
+
+def last_return(case: Path, role: str) -> float:
+    returned = 0.0
+    for line in (case / "run.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "return" and entry.get("role") == role:
+            returned = datetime.datetime.fromisoformat(entry["time"]).timestamp()
+    return returned
+
+
+def thread_step(status: Status) -> str:
+    """What the thread between the planner and the plan reviewer needs before Gate A, or '': the planner answers the
+    review, the reviewer replies to each answer, and the two go on while a reply keeps findings open, up to
+    caps.thread replies."""
+    case_id, case = status["id"], case_dir(status["id"])
+    review, replies = thread_files(case)
+    if review is None or (replies and not still_open(replies[-1])):
+        return ""
+    if status["rounds"]["thread"] >= CONFIG["caps"]["thread"]:
+        return ""
+    agents, last = status.get("agents") or {}, replies[-1] if replies else review
+    if last_return(case, "planner") < last.stat().st_mtime:
+        return (
+            f"the planner has not answered {last.name}: continue it ({RUN} spawn {case_id} planner --resume "
+            f"{agents.get('planner') or '<its id>'}), which answers each open finding under the plan's Decisions"
+        )
+    return (
+        f"the plan reviewer has not replied to the planner's answers: continue it ({RUN} spawn {case_id} reviewer "
+        f"--mode reply --resume {agents.get('reviewer') or '<its id>'})"
+    )
+
+
+def thread_left_open(status: Status) -> str:
+    """A note when the thread ended at caps.thread with findings still open."""
+    review, replies = thread_files(case_dir(status["id"]))
+    left = still_open(replies[-1]) if review is not None and replies else 0
+    if not left or status["rounds"]["thread"] < CONFIG["caps"]["thread"]:
+        return ""
+    return (
+        f"note: {replies[-1].name} keeps {left} findings open after {CONFIG['caps']['thread']} replies: Gate A shows "
+        "them, and a must-address one goes under Open findings in the report and the pull request"
+    )
 
 
 REPORTS = {"tests.md": "test writer", "impl-report.md": "implementer"}
@@ -1785,25 +1888,133 @@ def route_challenges(status: Status, reports: Iterable[str], target: str) -> Non
     )
 
 
-def final_review_missing(case_id: str) -> str:
-    """The commit at the head of a reviewed branch when no finished outside review has seen it: the last outside
-    review ran on an older commit, so the changes made since, the app docs hw-test committed included, reach the
-    developer unreviewed. '' when it has."""
-    if not CONFIG.get("outside_review", True):
+# the code review round: each review starts a thread with its reviewer, kept apart from the plan thread's replies
+CODE_REVIEWS = {"diff": "reviewer", "outside": "outside-reviewer"}
+ANSWERING = ("test-writer", "implementer", "planner")
+OUTSIDE_FILE = re.compile(r"\b\d+-outside(?:-reply)?\.md\b")
+
+
+def code_thread(case_id: str, kind: str) -> tuple[list[Path], list[Path]]:
+    """The thread on a review of the current review round: its review files (a partial review and the review that
+    continues it), and the reviewer's replies after them."""
+    case, started = case_dir(case_id), review_round_start(case_id)
+    reviews = [Path(path) for path in written(case, f"review/*-{kind}.md")]
+    reviews = [path for path in reviews if path.stat().st_mtime >= started]
+    if not reviews:
+        return [], []
+    replies = [Path(path) for path in written(case, f"review/*-{kind}-reply.md")]
+    return reviews, [path for path in replies if file_number(path) > file_number(reviews[-1])]
+
+
+def findings_open(reviews: list[Path], replies: list[Path]) -> int:
+    """How many must-address and respond-or-justify findings a thread keeps open: its last reply's, else its reviews'."""
+    if replies:
+        return still_open(replies[-1])
+    counts = [FINDING_COUNTS.search(path.read_text()) for path in reviews]
+    return sum(int(match.group(1)) + int(match.group(2)) for match in counts if match)
+
+
+def last_look(case_id: str, kind: str) -> tuple[str, Path | None]:
+    """The commit a code reviewer last saw, and the review or reply it wrote then. ('', None) when there is none."""
+    seen: tuple[str, Path | None] = ("", None)
+    for entry in case_events(case_id):
+        output = Path(str(entry.get("output") or ""))
+        if entry.get("event") not in ("spawn", "continue") or not entry.get("head"):
+            continue
+        if re.fullmatch(rf"\d+-{kind}(?:-reply)?\.md", output.name) and output.is_file() and output.stat().st_size:
+            seen = (str(entry["head"]), output)
+    return seen
+
+
+def changes_since(case_id: str, kind: str) -> str:
+    """The commit after which a code reviewer's reply reads only the changes: the one it last saw, when it is an
+    older commit of the branch. '' when the branch has not changed since, or that commit is not on it."""
+    seen, _ = last_look(case_id, kind)
+    checkout = checkout_dir(case_id)
+    if not seen or seen == git(checkout, "rev-parse", "HEAD"):
         return ""
-    head, seen, started = git(checkout_dir(case_id), "rev-parse", "HEAD"), "", 0.0
-    for line in (case_dir(case_id) / "run.jsonl").read_text().splitlines():
-        entry = json.loads(line)
-        if entry.get("event") == "spawn" and entry.get("role") == "outside-reviewer":
-            seen, started = entry.get("head", ""), datetime.datetime.fromisoformat(entry["time"]).timestamp()
-    written = [
-        path
-        for path in map(Path, existing(case_dir(case_id), "review/*-outside.md"))
-        if path.stat().st_size > 0 and path.stat().st_mtime >= started
-    ]
+    ancestor = run_cmd(["git", "merge-base", "--is-ancestor", seen, "HEAD"], checkout, check=False)
+    return seen if ancestor.returncode == 0 else ""
+
+
+def thread_agent(case_id: str, kind: str) -> str:
+    """The id of the agent that wrote a code reviewer's reviews and replies of this kind, from its returns, or ''. A
+    return belongs to the last spawn or continuation of the role that named an output, so a plan reviewer started in
+    the same round never counts."""
+    role, agent, mine = CODE_REVIEWS[kind], "", False
+    for entry in case_events(case_id):
+        if entry.get("role") != role:
+            continue
+        if entry.get("event") in ("spawn", "continue") and entry.get("output"):
+            mine = bool(re.fullmatch(rf"\d+-{kind}(?:-reply)?\.md", Path(str(entry["output"])).name))
+        elif entry.get("event") == "return" and mine and entry.get("agent"):
+            agent = str(entry["agent"])
+    return agent
+
+
+def code_thread_step(status: Status) -> str:
+    """What the threads on the code review need before the report, or '': the roles answer what a reviewer keeps
+    open, the reviewer replies, and they go on while a reply keeps findings open, up to caps.thread replies. Each
+    reviewer has the last word: once the branch changed after its last look, the app docs hw-test committed included,
+    it replies on the changes, also after the cap."""
+    case_id, case = status["id"], case_dir(status["id"])
+    if not status["rounds"]["review"]:
+        return ""
+    cap, steps = CONFIG["caps"]["thread"], []
+    for kind, role in CODE_REVIEWS.items():
+        if role == "outside-reviewer" and not CONFIG.get("outside_review", True):
+            continue
+        reviews, replies = code_thread(case_id, kind)
+        if not reviews:
+            continue
+        last, left = (replies or reviews)[-1], findings_open(reviews, replies)
+        answering = bool(left) and len(replies) < cap
+        answered = max(last_return(case, name) for name in ANSWERING) >= last.stat().st_mtime
+        if answering and not answered:
+            if auto(status):
+                steps.append(
+                    f"the roles have not answered {last.name}, which keeps {left} findings open: route them as in "
+                    "stage 3 (test: the test writer; code: the implementer; design: the planner), then gates and "
+                    "scope-check"
+                )
+            continue
+        seen, _ = last_look(case_id, kind)
+        if (answering and answered) or not covers(status, checkout_dir(case_id), seen, app_docs=False):
+            agent = thread_agent(case_id, kind) or "<its id>"
+            mode = " --mode reply" if role == "reviewer" else ""
+            steps.append(
+                f"the {role} has not replied to the answers and the changes since its last look ({last.name}): "
+                f"continue it ({RUN} spawn {case_id} {role}{mode} --resume {agent})"
+            )
+    return "; ".join(steps)
+
+
+def code_thread_left_open(status: Status) -> str:
+    """A note naming the replies that keep findings open after caps.thread replies."""
+    left = []
+    for kind in CODE_REVIEWS:
+        reviews, replies = code_thread(status["id"], kind)
+        if reviews and len(replies) >= CONFIG["caps"]["thread"] and findings_open(reviews, replies):
+            left.append(f"{replies[-1].name} keeps {findings_open(reviews, replies)} open")
+    if not left:
+        return ""
     return (
-        "" if seen and written and covers(load_status(case_id), checkout_dir(case_id), seen, app_docs=False) else head
+        f"note: after {CONFIG['caps']['thread']} replies {', '.join(left)}: a must-address one goes under Open "
+        "findings in the report and the pull request"
     )
+
+
+def outside_answers(status: Status) -> str:
+    """The outside reviewer's answers file: the lines under "Answers to review findings" in tests.md and
+    impl-report.md that name one of its review files, without internal details. It sees nothing else the roles
+    wrote."""
+    case, lines = case_dir(status["id"]), []
+    for name in REPORTS:
+        if (case / name).is_file():
+            answers = sections((case / name).read_text()).get("Answers to review findings", "")
+            lines += [line for line in answers.splitlines() if OUTSIDE_FILE.search(line) and not leak_hits("", line)]
+    text = "# Answers\n\nThe authors' answers to your findings, one line each.\n\n"
+    return tidy(text + ("\n".join(lines) or "None of their answers names your review files.") + "\n")
 
 
 def outside_review_missing(case_id: str) -> str | None:
@@ -1882,9 +2093,15 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 f"the reviewer has not picked one of the two candidate designs: {RUN} spawn {case_id} reviewer --mode "
                 f"plan, then {RUN} pick {case_id}"
             )
+        step = thread_step(status)
+        if step:
+            die(f"{step}. Then advance plan_review again.")
         problems = planning_problems(case_id)
         if problems:
             die("the design is not ready for the developer:\n- " + "\n- ".join(problems))
+        left = thread_left_open(status)
+        if left:
+            print(left)
         versions = len(list((case / "plan.history").glob("v*.md"))) if (case / "plan.history").is_dir() else 0
         for artifact in ("design.md", "plan.md"):
             if (case / artifact).is_file():
@@ -1967,15 +2184,16 @@ def enter(status: Status, target: str, args: argparse.Namespace) -> None:
                 )
         else:
             route_challenges(status, REPORTS, target)
-            final = final_review_missing(case_id) if status["rounds"]["review"] else ""
-            if final and status["rounds"]["final_review"] < CONFIG["caps"]["final_review"]:
+            step = code_thread_step(status)
+            if step:
                 die(
-                    f"the change at {final[:9]} has not had its final outside review, so changes made after the review "
-                    f"would reach the developer unreviewed: {RUN} spawn {case_id} outside-reviewer, which reviews the "
-                    "changes since the last outside review. Route its findings as in stage 3 (test: the test writer; code: the implementer; "
-                    "design: the developer, or the planner in auto mode), then gates, scope-check, hw-test, pr "
-                    "and this advance again"
+                    f"{step}. Nothing reaches the developer that its reviewers have not seen. Route what a reply keeps "
+                    "open as in stage 3; when the branch changed, gates, scope-check, hw-test, pr; then this advance "
+                    "again"
                 )
+            left = code_thread_left_open(status)
+            if left:
+                print(left)
             unanswered = open_design_findings(case_id) if auto(status) else []
             if unanswered and status["rounds"]["plan_revisions"] < CONFIG["caps"]["plan_revisions"]:
                 die(
@@ -2172,7 +2390,8 @@ def cmd_pick(args: argparse.Namespace) -> None:
     print(
         f"{args.case}: picked candidate {pick} ({approaches or 'approaches not stated'}); its design.md and plan.md "
         f"are now the case's. If the review has must-address or respond-or-justify findings on candidate {pick}, "
-        f"continue its planner ({RUN} spawn {args.case} planner --resume {agent}) to answer them once."
+        f"continue its planner ({RUN} spawn {args.case} planner --resume {agent}) to answer them; then the reviewer "
+        f"replies ({RUN} spawn {args.case} reviewer --mode reply --resume <its id>)."
     )
 
 
@@ -2849,13 +3068,26 @@ def hw_commands(status: Status, checkout: Path, sha: str) -> tuple[list[str], li
     return sorted(set(chosen)), problems
 
 
+def command_docstring(text: str) -> str:
+    """The module docstring of a command's source: its docopt spec, help text and examples."""
+    docstring = re.search(r'^[rRuU]?"""(.*?)"""', text, re.MULTILINE | re.DOTALL)
+    return docstring.group(1) if docstring else ""
+
+
+def docstring_changed(status: Status, checkout: Path, module: str) -> bool:
+    """Whether the branch changed a command's docstring, or added the command. AGENTS.md regenerates a command's app
+    docs only then: a regeneration for a change elsewhere in the command rewrites only the live device values that its
+    examples print."""
+    path = f"ttexalens/cli_commands/{module}.py"
+    base = git(checkout, "show", f"{status['base_sha']}:{path}", check=False)
+    current = (checkout / path).read_text(errors="replace") if (checkout / path).is_file() else ""
+    return not base or command_docstring(base) != command_docstring(current)
+
+
 def command_examples(checkout: Path, module: str) -> list[str]:
     """The example command lines of a command's docstring: what make docs runs, one app start each."""
     text = (checkout / "ttexalens" / "cli_commands" / f"{module}.py").read_text(errors="replace")
-    docstring = re.search(r'^[rRuU]?"""(.*?)"""', text, re.MULTILINE | re.DOTALL)
-    section = re.search(
-        r"^Examples:[ \t]*\n(.*?)(?:\n[ \t]*\n|\Z)", docstring.group(1) if docstring else "", re.M | re.S
-    )
+    section = re.search(r"^Examples:[ \t]*\n(.*?)(?:\n[ \t]*\n|\Z)", command_docstring(text), re.M | re.S)
     lines = section.group(1).splitlines() if section else []
     return [line.split("#")[0].strip() for line in lines if line.split("#")[0].strip()]
 
@@ -2902,8 +3134,9 @@ def app_docs_spliced(checkout: Path, current: str, generated: dict[str, str]) ->
 
 
 def commit_app_docs(status: Status, checkout: Path, result: dict[str, Any]) -> str:
-    """After the docs board ran the examples of every changed command: put the sections it generated into the
-    branch's app docs, as make docs and pre-commit would, and commit them. What happened, '' when nothing ran."""
+    """After the docs board ran the examples of every changed command: put the sections it generated for the commands
+    whose docstring changed into the branch's app docs, as make docs and pre-commit would, and commit them, unless the
+    report is written. What happened, '' when nothing ran."""
     commands: dict[str, Any] = result.get("commands") or {}
     log = Path(str(result.get("log") or ""))
     if result.get("state") != "passed" or not commands or not log.is_file():
@@ -2912,6 +3145,18 @@ def commit_app_docs(status: Status, checkout: Path, result: dict[str, Any]) -> s
     generated = {module: text for module, _, _, text in found if module in commands and text.strip()}
     if not all(check.get("ok") for check in commands.values()) or set(generated) != set(commands):
         return ""
+    unchanged = sorted(module for module in generated if not docstring_changed(status, checkout, module))
+    if unchanged:
+        names = ", ".join(str(commands[module].get("title") or module) for module in unchanged)
+        generated = {module: text for module, text in generated.items() if module not in unchanged}
+        if not generated:
+            return f"app docs: left as they are, because the docstrings of {names} did not change"
+    if read_status(CASES / status["id"] / "status.json")["state"] in ("report_ready", "closed"):
+        return (
+            "app docs: not committed, because the report is written and a commit now would reach the pull request "
+            "unreviewed. The hardware run of the next round, before its review, commits them"
+        )
+    commands = {module: check for module, check in commands.items() if module in generated}
     path = checkout / APP_DOCS
     current = path.read_text() if path.is_file() else ""
     updated = app_docs_spliced(checkout, current, generated)
@@ -4065,9 +4310,7 @@ def pr_description(status: Status) -> str:
     written = found.get("Decisions", "").strip()
     parts += ["## Decisions", "", written or decisions_markdown(public) or "None: nothing needed a decision.", ""]
     parts += ["## Changes", "", found["Changes"].strip(), ""]
-    design = case / "design.md"
-    facts = sections(body_of(design.read_text())).get("Hardware facts", "") if design.is_file() else ""
-    sources = found.get("Sources", "").strip() or facts.strip()
+    sources = found.get("Sources", "").strip() or design_sources(case)
     if sources:
         parts += ["## Sources", "", sources, ""]
     parts += ["## Verification", "", found["Verification"].strip()]
@@ -4705,7 +4948,7 @@ def cmd_scope_check(args: argparse.Namespace) -> None:
 
 
 def write_diff(case_id: str, since: str = "") -> Path:
-    """The branch's diff for a reviewer, from the base commit or, for a final review, from the commit `since`."""
+    """The branch's diff for a reviewer, from the base commit or, for a reply, from the commit `since`."""
     case, checkout = case_dir(case_id), checkout_dir(case_id)
     base = since or load_status(case_id)["base_sha"]
     path = numbered(case / "review", "diff.patch")
@@ -4717,21 +4960,51 @@ def write_diff(case_id: str, since: str = "") -> Path:
     return path
 
 
-def final_review_base(case_id: str) -> tuple[str, str]:
-    """For a final outside review: the commit the last finished outside review saw, and that review's file. The new
-    review reads only the changes since then. ('', '') when there is none, or when that commit is not an ancestor of
-    the branch's head or is the head itself: then it reads the whole diff."""
-    seen = ("", "")
-    for entry in case_events(case_id):
-        output = Path(str(entry.get("output") or ""))
-        if entry.get("event") == "spawn" and entry.get("role") == "outside-reviewer" and entry.get("head"):
-            if output.is_file() and output.stat().st_size > 0:
-                seen = (str(entry["head"]), str(output))
-    checkout = checkout_dir(case_id)
-    if not seen[0] or seen[0] == git(checkout, "rev-parse", "HEAD"):
-        return "", ""
-    ancestor = run_cmd(["git", "merge-base", "--is-ancestor", seen[0], "HEAD"], checkout, check=False)
-    return seen if ancestor.returncode == 0 else ("", "")
+def code_reply_kind(status: Status, role: str, args: argparse.Namespace) -> str:
+    """'diff' or 'outside' when this spawn is a code reviewer's reply in the thread on its review of this round."""
+    if role == "reviewer" and args.mode == "reply" and status["state"] != "planning":
+        return "diff"
+    if role == "outside-reviewer" and not args.after and code_thread(status["id"], "outside")[0]:
+        return "outside"
+    return ""
+
+
+def code_reply(status: Status, kind: str) -> tuple[Path, str, list[str]]:
+    """A code reviewer's reply: the file it writes, its task, and the files the task names. It reads the answers to its
+    findings and only the changes since its last look; the outside reviewer gets only the answers that name its
+    review files, and the decisions the pull request states."""
+    case_id, case = status["id"], case_dir(status["id"])
+    reply = numbered(case / "review", f"{kind}-reply.md")
+    reply.touch()
+    seen, since, files = last_look(case_id, kind)[0], changes_since(case_id, kind), []
+    if seen and seen == git(checkout_dir(case_id), "rev-parse", "HEAD"):
+        changes = "The branch has not changed since your last look."
+    else:
+        patch = write_diff(case_id, since)
+        files.append(str(patch))
+        changes = (
+            f"{patch} holds the changes since your last look, at {since[:9]}."
+            if since
+            else f"{patch} holds the whole diff: the branch's history changed after your last look."
+        )
+    if kind == "outside":
+        answers = numbered(case / "review", "answers.md")
+        answers.write_text(outside_answers(status))
+        files.append(str(answers))
+        stated_text = stated_decisions(status)
+        if stated_text:
+            stated = numbered(case / "review", "decisions.md")
+            stated.write_text(stated_text)
+            files.append(str(stated))
+        where = f"in {answers}"
+    else:
+        files += existing(case, "tests.md", "impl-report.md", "plan.md", "design.md")
+        where = "under 'Answers to review findings' in tests.md and impl-report.md and under the plan's Decisions"
+    task = (
+        f"Reply to the answers to your findings, {where}, and review the changes since your last look, as your role "
+        f"file's reply section says. {changes} Write {reply}."
+    )
+    return reply, task, files
 
 
 def cmd_diff(args: argparse.Namespace) -> None:
@@ -4840,14 +5113,25 @@ def spawn_refusal(status: Status, role: str, args: argparse.Namespace) -> str | 
         unwritten = [name for name in documents if not (case / name).is_file()]
         if args.mode == "plan" and unwritten:
             return f"the planner has not written {' and '.join(unwritten)}: continue the planner to write it first"
+        if args.mode == "reply" and state != "planning":
+            if not status["rounds"]["review"] or not code_thread(status["id"], "diff")[0]:
+                return "the reviewer replies in the code review's thread after its diff review of this round"
+        elif args.mode == "reply":
+            if candidates_open(status) or thread_files(case)[0] is None:
+                return "the reviewer replies after the pick, to the planner's answers to a plan review with findings"
+            if status["rounds"]["thread"] >= CONFIG["caps"]["thread"]:
+                return (
+                    f"the thread has had its {CONFIG['caps']['thread']} replies (caps.thread): what is still open "
+                    "goes to Gate A, and a must-address finding under Open findings"
+                )
     elif role == "outside-reviewer":
         if not CONFIG.get("outside_review", True):
             return "the outside review is off: outside_review in .claude/pipeline/config.json"
-        final = state == "implementing" and status["rounds"]["review"] > 0
-        if state != "reviewing" and not final:
+        replying = state == "implementing" and status["rounds"]["review"] > 0
+        if state != "reviewing" and not replying:
             return (
-                "the outside reviewer works in state reviewing, and for the final review of the later changes in "
-                f"implementing after a review round; the case is in {state}"
+                "the outside reviewer reviews in state reviewing, and replies there or in implementing after a review "
+                f"round; the case is in {state}"
             )
         if args.after and not (inside(Path(args.after), case / "review") and Path(args.after).is_file()):
             return "--after names the unfinished review file that this review continues"
@@ -4952,10 +5236,18 @@ STOPPED = (
 )
 
 
-def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
+def continued(
+    status: Status,
+    role: str,
+    args: argparse.Namespace,
+    task: str = "",
+    listed: list[str] | None = None,
+    logged: dict[str, str] | None = None,
+) -> bool:
     """Print how to continue an earlier agent of this role if its context is small, and say whether it can be.
 
     An investigator that left its findings file empty is continued at any size: it holds its facts and only writes.
+    A code reviewer's reply lists only the files its task names (`listed`), so it never sees the other review.
     """
     case = CASES / status["id"]
     earlier = budget_record(args.resume)
@@ -4995,7 +5287,17 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
             and Path(name).stat().st_size > 0
             and owners.get(Path(name).name, candidate) == candidate
         ]
-        log_event(status["id"], event="continue", role=role, mode=args.mode, agent=args.resume, candidate=candidate)
+        if listed is not None:
+            fresh = listed
+        log_event(
+            status["id"],
+            event="continue",
+            role=role,
+            mode=args.mode,
+            agent=args.resume,
+            candidate=candidate,
+            **(logged or {}),
+        )
         rounds = status["rounds"]["investigation"]
         if candidates_open(status) and candidate:
             rounds = status["candidates"]["rounds"][candidate]
@@ -5018,6 +5320,7 @@ def continued(status: Status, role: str, args: argparse.Namespace) -> bool:
                 else ""
             )
             + picked
+            + (f"\n{task}" if task else "")
         )
         return True
     else:
@@ -5061,7 +5364,23 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         die(refusal)
     if claim(status):
         save_status(status)
-    if args.resume and continued(status, role, args):
+    task, reply = "", None
+    listed: list[str] | None = None
+    logged: dict[str, str] = {}
+    kind = code_reply_kind(status, role, args)
+    if kind:
+        reply, task, listed = code_reply(status, kind)
+        logged = {"head": git(checkout, "rev-parse", "HEAD"), "output": str(reply)}
+    elif role == "reviewer" and args.mode == "reply":
+        bump(status, "thread")
+        save_status(status)
+        reply = numbered(case / "review", "reply.md")
+        reply.touch()
+        task = (
+            f"Reply to the planner's answers, as 'reply' in your role file says: read {case / 'design.md'} and "
+            f"{case / 'plan.md'} again, then write {reply}."
+        )
+    if args.resume and continued(status, role, args, task, listed, logged):
         return
     meta = role_meta(role)
     lines = [f"Role: {role}", f"Case: {args.case}", f"Case directory: {case}"]
@@ -5125,8 +5444,16 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         ]
         reads = existing(case, "issue.md", "issue.notes.md", "triage.md") + findings_index(case)
         reads += existing(case, "feedback/*.md", "review/*-plan.md", "review/*-diff.md", "review/*-outside.md", "ci/*")
+        reads += existing(case, "review/*-diff-reply.md", "review/*-outside-reply.md")
         reads += existing(case, "design.md", "plan.md", "tests.md", "impl-report.md")
         output = f"{case / 'design.md'} and {case / 'plan.md'}"
+        thread_replies = thread_files(case)[1]
+        if thread_replies and still_open(thread_replies[-1]):
+            if last_return(case, "planner") < thread_replies[-1].stat().st_mtime:
+                lines.append(
+                    f"{thread_replies[-1]} keeps {still_open(thread_replies[-1])} findings of the plan review open: "
+                    "answer each again under Decisions, one line per finding."
+                )
         answer = open_design_findings(args.case) if status["rounds"]["review"] else []
         if answer:
             lines.append(
@@ -5143,7 +5470,7 @@ def cmd_spawn(args: argparse.Namespace) -> None:
         ]
         reads = existing(case, "issue.source.md", "triage.md") + findings_index(case)
     elif role == "reviewer":
-        target = numbered(case / "review", f"{args.mode}.md")
+        target = reply or numbered(case / "review", f"{args.mode}.md")
         target.touch()
         output = str(target)
         lines += [f"Mode: {args.mode}"]
@@ -5162,6 +5489,18 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             lines += [repository]
             reads = existing(case, "issue.md", "design.md", "plan.md") + findings_index(case)
             reads += existing(case, "feedback/*.md")
+        elif kind:
+            reviews, replies = code_thread(args.case, kind)
+            lines += [repository, task]
+            reads = existing(case, "issue.md") + (listed or []) + [str(path) for path in reviews + replies]
+            reads += findings_index(case)
+            meta["head"] = (logged or {}).get("head", "")
+        elif args.mode == "reply":
+            thread_review, thread_replies = thread_files(case)
+            lines += [repository, f"Thread reply: {status['rounds']['thread']} of {CONFIG['caps']['thread']}", task]
+            reads = existing(case, "issue.md", "design.md", "plan.md") + [str(thread_review)]
+            reads += [str(path) for path in thread_replies]
+            reads += findings_index(case)
         else:
             checks = (status.get("gates") or {}).get("checks") or {}
             lines += [
@@ -5171,38 +5510,28 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             ]
             reads = [str(write_diff(args.case))]
             reads += existing(case, "issue.md", "design.md", "plan.md", "tests.md", "impl-report.md")
+            meta["head"] = git(checkout, "rev-parse", "HEAD")
             reads += findings_index(case)
         if args.after:
             lines.append(f"Continue this unfinished review, and do not repeat what it already covers: {args.after}")
     elif role == "outside-reviewer":
-        target = numbered(case / "review", "outside.md")
-        target.touch()
-        output = str(target)
         lines += [repository]
-        since, last = final_review_base(args.case) if status["state"] == "implementing" and not args.after else ("", "")
-        reads = [str(write_diff(args.case, since))] + existing(case, "issue.md")
-        if since:
-            reads.append(last)
-            lines.append(
-                f"Final review: the patch holds only the changes since the last outside review, at {since[:9]}, which "
-                f"covered everything before them: {last}. Review these changes, and say whether they fix its findings. "
-                "Do not repeat its findings that they leave alone: the roles have answered those."
-            )
-        public, _ = public_decisions(status)
-        if public:
-            stated = numbered(case / "review", "decisions.md")
-            stated.write_text(
-                tidy(
-                    "# Decisions\n\nThe decisions the pull request description states, each with its reason.\n\n"
-                    + decisions_markdown(public)
-                    + "\n"
-                )
-            )
-            reads.append(str(stated))
-        meta["head"] = git(checkout_dir(args.case), "rev-parse", "HEAD")
-        if status["state"] == "implementing" and not args.after:
-            bump(status, "final_review")
-            save_status(status)
+        if kind and reply is not None:
+            target = reply
+            reviews, replies = code_thread(args.case, kind)
+            lines.append(task)
+            reads = (listed or []) + existing(case, "issue.md") + [str(path) for path in reviews + replies]
+        else:
+            target = numbered(case / "review", "outside.md")
+            target.touch()
+            reads = [str(write_diff(args.case))] + existing(case, "issue.md")
+            stated_text = stated_decisions(status)
+            if stated_text:
+                stated = numbered(case / "review", "decisions.md")
+                stated.write_text(stated_text)
+                reads.append(str(stated))
+        output = str(target)
+        meta["head"] = git(checkout, "rev-parse", "HEAD")
         if args.after:
             lines.append(f"Continue this unfinished review, and do not repeat what it already covers: {args.after}")
     else:
@@ -5225,8 +5554,9 @@ def cmd_spawn(args: argparse.Namespace) -> None:
             hardware = status.get("hardware") or {}
             if hardware.get("iteration") == status["iteration"]:
                 reads += [str(result["excerpt"]) for result in hardware["targets"].values() if result.get("excerpt")]
-        reviews = existing(case, "review/*-diff.md")[-1:] + existing(case, "review/*-outside.md")[-1:]
-        reads += reviews + existing(case, "feedback/*.md")
+        reads += existing(case, "review/*-diff.md")[-1:] + existing(case, "review/*-outside.md")[-1:]
+        threads = [code_thread(args.case, name)[1] for name in CODE_REVIEWS]
+        reads += [str(replies[-1]) for replies in threads if replies] + existing(case, "feedback/*.md")
         if report.is_file():
             reads.append(str(report))
             lines.append(f"{report.name} exists: earlier work on this case. Continue from it and keep it up to date.")
@@ -5915,9 +6245,9 @@ def guard_write(role: str, path: Path) -> str | None:
     if role == "reviewer":
         return None if kind == "case" and name.startswith("review/") else "the reviewer writes only review/*.md"
     if role == "outside-reviewer":
-        if kind == "case" and re.fullmatch(r"review/\d+-outside\.md", name):
+        if kind == "case" and re.fullmatch(r"review/\d+-outside(?:-reply)?\.md", name):
             return None
-        return "the outside reviewer writes only its review/<n>-outside.md file"
+        return "the outside reviewer writes only its review/<n>-outside.md or review/<n>-outside-reply.md file"
     if role == "triager":
         if kind != "case" or name != "triage.md":
             return "the triager writes only triage.md in the case directory"
@@ -6310,7 +6640,9 @@ def cmd_guard_stop(args: argparse.Namespace) -> None:
     print(json.dumps({"decision": "block", "reason": reason}))
 
 
-OUTSIDE_VISIBLE = re.compile(r"issue\.md|review/\d+-outside\.md|review/\d+-diff\.patch|review/\d+-decisions\.md")
+OUTSIDE_VISIBLE = re.compile(
+    r"issue\.md|review/\d+-outside(?:-reply)?\.md|review/\d+-diff\.patch|review/\d+-(?:decisions|answers)\.md"
+)
 
 
 def candidate_reason(role: str, candidate: str, path: Path, write: bool) -> str | None:
@@ -6348,8 +6680,8 @@ def guard_outside(role: str, path: Path) -> str | None:
     if located and (located[0] == "checkout" or OUTSIDE_VISIBLE.fullmatch(located[2].as_posix())):
         return None
     return (
-        "the outside reviewer sees only what a maintainer sees: issue.md, the diff file, the decisions file and its own "
-        "review file in the case directory, and the code in the case checkout"
+        "the outside reviewer sees only what a maintainer sees: issue.md, the diff file, the decisions file, the "
+        "answers file and its own review and reply files in the case directory, and the code in the case checkout"
     )
 
 
@@ -6410,7 +6742,8 @@ GLEAN_RESULT_SPLITS = ("\n---\n", "\n  - datasource:")
 
 def glean_withheld(text: str, issue: str) -> tuple[str, int]:
     """Glean's answer without the results that link a closed page (see closed_page), and how many were dropped. Results
-    are the blocks between the separators Glean uses; if a closed link sits outside them, the whole answer is dropped."""
+    are the blocks between the separators Glean uses; if a closed link sits outside them, the whole answer is dropped.
+    """
     if not any(closed_page(link, issue) for link in GITHUB_LINK.findall(text)):
         return text, 0
     separator = next((mark for mark in GLEAN_RESULT_SPLITS if mark in text), "")

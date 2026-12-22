@@ -22,12 +22,12 @@
     "shaper_questions": 2,
     "investigation": 2,
     "plan_revisions": 3,
+    "thread": 3,
     "test_retries": 3,
     "fixes": 3,
     "review": 1,
     "hw_runs": 4,
     "red": 1,
-    "final_review": 1,
     "agent_calls": 80
   },
   "hardware": {
@@ -119,10 +119,10 @@
     ".claude/agents/investigator.md": 1249,
     ".claude/agents/outside-reviewer.md": 981,
     ".claude/agents/papa.md": 1155,
-    ".claude/agents/planner.md": 2544,
-    ".claude/agents/reviewer.md": 1746,
+    ".claude/agents/planner.md": 2535,
+    ".claude/agents/reviewer.md": 1740,
     ".claude/agents/test-writer.md": 2054,
     ".claude/agents/triager.md": 775,
-    ".claude/skills/resolve-issue/SKILL.md": 5202
+    ".claude/skills/resolve-issue/SKILL.md": 5200
   }
 }

@@ -163,6 +163,14 @@ class OutsideReviewerFilesTest(unittest.TestCase):
         self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review.parent / "plan.md"))
         self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review.parent / "decisions.md"))
 
+    def test_its_replies_and_answers_are_visible_and_the_other_thread_is_not(self) -> None:
+        review = pipeline.CASES / "20261215-some-case" / "review"
+        self.assertIsNone(pipeline.guard_outside("outside-reviewer", review / "07-outside-reply.md"))
+        self.assertIsNone(pipeline.guard_outside("outside-reviewer", review / "09-answers.md"))
+        self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review / "06-diff-reply.md"))
+        self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review / "05-diff.md"))
+        self.assertIsNotNone(pipeline.guard_outside("outside-reviewer", review.parent / "impl-report.md"))
+
 
 class WebGuardTest(unittest.TestCase):
     """guard_web: the investigator reads only public pages of Tenstorrent's GitHub."""
