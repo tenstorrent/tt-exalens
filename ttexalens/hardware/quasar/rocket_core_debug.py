@@ -394,7 +394,25 @@ class QuasarRocketCoreDebug(RocketCoreDebug):
         self.register_store.write_register("TT_DEBUG_MODULE_APB_SBDATA0", data)
 
     def set_code_start_address(self, address: int | None) -> None:
-        self.baby_risc_info.set_code_start_address(self.register_store, address if address is not None else 0)
+        # WORKAROUND: the reset vector that holds the code start address is an 8-byte register, and on the emulator
+        # writing it as two 4-byte halves (which RegisterStore.write_register does) has no effect. Until 8-byte
+        # registers are handled properly, read and write it here in one 8-byte (bulk) NOC access.
+        address = address if address is not None else 0
+        register_name = self.baby_risc_info.code_start_address_register
+        assert register_name is not None
+        register = self.register_store.get_register_description(register_name)
+        noc_address = register.noc_address
+        assert noc_address is not None
+        if address < 0 or ((address << register.shift) & ~register.mask) != 0:
+            raise ValueError(f"Code start address {address:#x} does not fit in {register_name}.")
+        location = self.register_store.location
+        old_data = bytearray(register.size)
+        location.noc_read(noc_address, old_data, register.noc_id, register_access=False)
+        old_value = int.from_bytes(old_data, byteorder="little")
+        if (old_value & register.mask) >> register.shift != address:
+            new_value = (old_value & ~register.mask) | (address << register.shift)
+            new_data = new_value.to_bytes(register.size, byteorder="little")
+            location.noc_write(noc_address, new_data, register.noc_id, register_access=False)
 
     @contextmanager
     def ensure_private_memory_access(self) -> Generator[None, Any, None]:
