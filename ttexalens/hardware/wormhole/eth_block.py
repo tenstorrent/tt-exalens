@@ -61,7 +61,7 @@ debug_bus_signal_map = {
 }
 
 # Group name mapping (daisy_sel, sig_sel) based on documentation
-"""https://github.com/tenstorrent/tt-isa-documentation/blob/main/WormholeB0/TensixTile/DebugDaisychain.md"""
+"""https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/DebugDaisychain.md"""
 # Signal name mapping to (DaisySel, sig_sel)
 group_map: dict[str, tuple[int, int]] = {
     "erisc_group_a": (7, 18),
