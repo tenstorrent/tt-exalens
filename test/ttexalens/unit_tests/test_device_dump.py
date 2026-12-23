@@ -98,6 +98,20 @@ class TestDeviceDump(unittest.TestCase):
                             self.assertEqual(status, CaptureStatus.CAPTURED.value)
                         self.assertEqual(data_size, size if status == CaptureStatus.CAPTURED.value else None)
 
+    def test_debug_bus_is_sampled(self):
+        """Every Tensix tile has a sample of 16 bytes of every signal group of its debug bus."""
+        device = self.context.devices[0]
+        bus = device.get_block(self.tensix).debug_bus
+        assert bus is not None
+        expected = [(group, CaptureStatus.CAPTURED.value, 16) for group in sorted(bus.group_map)]
+        for location in device.get_block_locations("functional_workers"):
+            where = location.to_user_str()
+            rows = self.database.execute(
+                "SELECT SignalGroup, Status, LENGTH(Data) FROM dump_debug_bus WHERE Location = ? ORDER BY SignalGroup",
+                (where,),
+            ).fetchall()
+            self.assertEqual(rows, expected, where)
+
     def test_every_core_is_present(self):
         """Every core of every tile has a row for its private memory, and its registers if its state was captured."""
         device = self.context.devices[0]

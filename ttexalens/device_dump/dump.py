@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import Enum
 import sqlite3
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from ttexalens.coordinate import OnChipCoordinate
 from ttexalens.device_dump.utils import noc_address
@@ -16,6 +16,7 @@ from ttexalens.memory_map import MemoryMapBlockInfo
 if TYPE_CHECKING:
     from ttexalens.device import Device
     from ttexalens.device_dump.core_state_capture import TileCore
+    from ttexalens.device_dump.debug_bus_samples import SampledGroup
     from ttexalens.hardware.baby_risc_debug import BabyRiscDebug
 
 
@@ -30,11 +31,11 @@ class CaptureStatus(Enum):
     LEFT_OUT = "left out"  # The dump does not read this region on this chip.
     CORE_IN_RESET = "core in reset"
     NIU_BUSY = "NIU busy"  # The tile's NIU was busy with another request.
-    TIMED_OUT = "timed out"  # The bytes did not arrive, or the core's program did not finish, in time.
+    TIMED_OUT = "timed out"  # The bytes or the sample did not arrive, or the core's program did not finish, in time.
     NO_READER = "no reader"  # No Tensix tile had a core that could read this tile.
     NOT_HALTED = "not halted"
     INTERRUPT_NOT_TAKEN = "interrupt not taken"
-    TILE_L1_NOT_CAPTURED = "tile's L1 not captured"  # Not sent to its program: its tile's L1 did not reach the host.
+    TILE_L1_NOT_CAPTURED = "tile's L1 not captured"  # The tile was left alone: its L1 did not reach the host.
 
 
 @dataclass
@@ -72,6 +73,10 @@ class DumpFile:
         )
         self.database.execute(
             "CREATE TABLE dump_risc_registers (Device INTEGER, Location TEXT, RISC TEXT, Register TEXT, Value INTEGER)"
+        )
+        self.database.execute(
+            "CREATE TABLE dump_debug_bus (Device INTEGER, Location TEXT, SignalGroup TEXT, DaisySel INTEGER, "
+            "SignalSel INTEGER, Status TEXT, Data BLOB)"
         )
         self.database.execute("CREATE TABLE dump_errors (Device INTEGER, Step TEXT, Error TEXT)")
         self.database.execute(
@@ -172,6 +177,18 @@ class DumpFile:
                 tile_core.private_memory,
             ),
         )
+
+    def add_debug_bus_samples(
+        self, location: OnChipCoordinate, samples: Iterable[tuple[SampledGroup, bytes | CaptureStatus]]
+    ) -> None:
+        """Adds one tile's debug bus samples: for each signal group its 16 bytes, the group's 128 bits with bit 0
+        first, or why it has none."""
+        where = location.to_user_str()
+        rows = []
+        for group, sample in samples:
+            status, data = (sample, None) if isinstance(sample, CaptureStatus) else (CaptureStatus.CAPTURED, sample)
+            rows.append((self.device.id, where, group.name, group.daisy_sel, group.sig_sel, status.value, data))
+        self.database.executemany("INSERT INTO dump_debug_bus VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
 
     def add_failed_step(self, step: str, error: str) -> None:
         """Adds a step of the dump that failed. What the step would have captured is missing or incomplete."""

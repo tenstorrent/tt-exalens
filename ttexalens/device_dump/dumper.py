@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Callable
 
 from ttexalens.coordinate import OnChipCoordinate
 from ttexalens.device_dump.core_state_capture import CoreStateCapture, block_cores
+from ttexalens.device_dump.debug_bus_samples import DebugBusSamples
 from ttexalens.device_dump.dump import CaptureStatus, DumpFile
 from ttexalens.device_dump.helper_cores import HelperCores
 from ttexalens.device_dump.multi_tile_core_debug import MultiTileCoreDebug
@@ -65,7 +66,10 @@ class DeviceDumper:
     (CoreStateCapture), and one core per Tensix tile, the one named `helper_core_name`, then runs other code
     (HelperCores): it copies the tile's registers, and it reads the tiles of other types. `layout` says where all
     that goes in a Tensix tile's L1, and the tile's NIU sends L1 to the host (`niu`). The dump's programs overwrite
-    L1 only on the tiles whose L1 reached the host: `tiles_with_captured_l1`."""
+    L1 only on the tiles whose L1 reached the host: `tiles_with_captured_l1`.
+
+    Each Tensix tile's debug hardware also writes samples of the tile's debug bus into the scratch
+    (DebugBusSamples)."""
 
     def __init__(
         self,
@@ -102,6 +106,8 @@ class DeviceDumper:
             self.tensix_core_capture.cores_by_name[helper_core_name],
             layout.programs_address + self.tensix_core_capture.programs_size,
         )
+        # At the start of the scratch: the samples are sent before the helper core uses it.
+        self.debug_bus_samples = DebugBusSamples(device, self.tensix_block, layout.scratch_address)
         self.tiles_with_captured_l1: set[OnChipCoordinate] = set()
         self.device_failed = False
         # Created by run once the checks that can refuse a dump have passed, so that a refused dump leaves no file.
@@ -152,6 +158,7 @@ class DeviceDumper:
         the bytes that a later step captures of their region."""
         changed = (
             self.niu.changed_addresses()
+            + self.debug_bus_samples.changed_addresses()
             + MultiTileCoreDebug.changed_addresses(self.helpers.core)
             + self.tensix_core_capture.changed_addresses()
             + self.helpers.changed_addresses()
@@ -175,6 +182,30 @@ class DeviceDumper:
             if isinstance(data, memoryview):
                 self.tiles_with_captured_l1.add(location)
             self.dump.add_region(location, l1, data)
+
+    def capture_tensix_debug_bus(self) -> None:
+        """Each Tensix tile's debug hardware writes a sample of every signal group of the debug bus into the
+        scratch, and the tile sends it to the host. Tiles whose L1 did not reach the host are left alone. The cores
+        must be stopped and not yet in their state program, so that the samples show them as they stopped."""
+        samples = self.debug_bus_samples
+        tiles = [location for location in self.tensix_locations if location in self.tiles_with_captured_l1]
+        samples.take(tiles)
+        scratch: dict[OnChipCoordinate, memoryview | CaptureStatus] = {}
+        if tiles:
+            sent = self.niu.send_memory(tiles, samples.noc_address, round_up(samples.size, self.niu.SEND_ALIGNMENT))
+            scratch = dict(zip(tiles, sent))
+        for location in self.tensix_locations:
+            data = scratch.get(location, CaptureStatus.TILE_L1_NOT_CAPTURED)
+            if isinstance(data, CaptureStatus):
+                self.dump.add_debug_bus_samples(location, [(group, data) for group in samples.groups])
+            else:
+                self.dump.add_debug_bus_samples(
+                    location,
+                    [
+                        (group, CaptureStatus.TIMED_OUT if sample is None else sample)
+                        for group, sample in samples.samples_in(data)
+                    ],
+                )
 
     def capture_tensix_cores(self) -> None:
         """Every Tensix core stores its own state, where the tile's L1 reached the host. The cores must have been

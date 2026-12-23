@@ -9,9 +9,10 @@ Arguments:
   file  Path of the SQLite file to write; it must not exist yet. With more than one device, the device ID is added before the extension.
 
 Description:
-  Captures the L1, registers and core state of every tile of a device into an SQLite file. It stops every
-  core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so reset the device afterwards. The
-  dump is best effort: what cannot be read is listed with the reason, and the rest is saved.
+  Captures the L1, registers and core state of every tile of a device, and the debug bus of its Tensix tiles,
+  into an SQLite file. It stops every core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so
+  reset the device afterwards. The dump is best effort: what cannot be read is listed with the reason, and the
+  rest is saved.
 """
 
 import os

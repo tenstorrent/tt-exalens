@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 # SPDX-License-Identifier: Apache-2.0
-"""A dump of everything that can be read from a device after a workload hung: L1, registers and core state.
+"""A dump of everything that can be read from a device after a workload hung: L1, registers, core state and the
+debug bus of the Tensix tiles.
 
 The host reads little of it itself. The cores of the Tensix tiles store and collect it in their tile's L1, with
 small programs that the dump loads, and each tile's NIU sends L1 to a host buffer. The dump reaches the chip
@@ -13,6 +14,8 @@ Start at `Device.dump()`, which only a local Blackhole chip implements, and read
   kind of content read in one way.
 - `blackhole/dumper.py`: `BlackholeDumper`, the order of the steps on a Blackhole chip, the L1 they use and how
   its Tensix cores are stopped.
+- `debug_bus_samples.py`: `DebugBusSamples`, with which each Tensix tile's debug hardware writes samples of the
+  tile's debug bus into L1.
 - `core_state_capture.py`: `CoreStateCapture`, the cores of the tiles of one type, each of which stores its own
   state, and `TileCore`, what the dump has of one core.
 - `riscv_programs.py`: the code the dump puts on cores, built with `RiscvProgramWriter`: `StoreStateProgram`, with

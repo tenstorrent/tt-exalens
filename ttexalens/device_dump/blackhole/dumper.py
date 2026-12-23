@@ -19,7 +19,8 @@ if TYPE_CHECKING:
 #
 #   address    size       what                                     written
 #   0x7C0      0x3C       variables of the five state programs     before the tile's L1 is captured
-#   0x80000    0xF0000    scratch that the helper core fills       after
+#   0x80000    0xF0000    scratch: the debug bus samples, then     after
+#                         what the helper core collects
 #   0x170000   0x8E00     the five state programs: each its code,  the code before, the rest after
 #                         then what the core stores
 #   0x178E00   to the end the helper core's programs               after
@@ -112,6 +113,9 @@ class BlackholeDumper(DeviceDumper):
         )
         self.attempt("stop Tensix cores", self._stop_tensix_cores)
         self.attempt("Tensix L1", self.capture_tensix_l1)
+        # The samples overwrite L1, so L1 is captured first. They show the cores as stopped, so the cores go to
+        # their state program afterwards.
+        self.attempt("Tensix debug bus", self.capture_tensix_debug_bus)
         self.attempt("Tensix cores", self.capture_tensix_cores)
         self.attempt("helper cores out of reset", lambda: self.helpers.release_from_reset(self.tiles_with_captured_l1))
         # The dump has stopped the cores, so it may read the interrupt registers that clear when read.
