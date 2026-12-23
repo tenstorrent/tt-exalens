@@ -430,7 +430,7 @@ class UmdDevice:
         """Writes data to address on every working Tensix tile, with one multicast"""
         try:
             self.__select_noc_id(noc_id)
-            self.__device.noc_broadcast(address, data)
+            self.__device.write_to_core_range(address, data)
         except tt_umd.error.DeviceTimeoutError as error:
             tensix_coord = tt_umd.CoreCoord(0, 0, tt_umd.CoreType.TENSIX, tt_umd.CoordSystem.LOGICAL)
             raise TimeoutDeviceRegisterError(
