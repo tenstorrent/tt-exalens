@@ -114,10 +114,8 @@ class BlackholeNiuRequests(NiuRequests):
                 end = self.host_buffer.read_from_sysmem(len(unwritten), (index + 1) * size - len(unwritten))
                 if bytes(end) != unwritten:
                     arrived.add(index)
-        # tt_umd's stub does not say that a SystemMemoryBuffer supports the buffer protocol.
-        received = memoryview(self.host_buffer)  # type: ignore[arg-type]
         for index in arrived:
-            memory[index] = received[index * size : (index + 1) * size]
+            memory[index] = memoryview(self.host_buffer.read_from_sysmem(size, index * size))
         return memory
 
     def aim_readers(self, readers: list[OnChipCoordinate], targets: list[OnChipCoordinate]) -> None:

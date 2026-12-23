@@ -43,7 +43,7 @@ class NiuRequests:
     ) -> list[memoryview | CaptureStatus]:
         """Each tile sends `size` bytes of its own memory at `address` to the host. Returns each tile's bytes, or
         why it has none: NIU_BUSY for a tile whose NIU was busy, TIMED_OUT for one whose bytes did not arrive in
-        time. The bytes are where the host received them, not a copy: the next send_memory overwrites them."""
+        time."""
         pass
 
     @abstractmethod
