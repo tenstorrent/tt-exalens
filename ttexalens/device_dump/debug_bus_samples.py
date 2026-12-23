@@ -43,7 +43,7 @@ class SampledGroup:
 
 class DebugBusSamples:
     """Samples the debug bus of Tensix tiles. A tile's debug hardware writes the 128 bits of a signal group into the
-    tile's L1 by itself, with no core involved: see tt-isa-documentation, WormholeB0/TensixTile/DebugDaisychain.md.
+    tile's L1 by itself, with no core involved: see tt-isa-documentation, TensixTile/DebugDaisychain.md.
 
     `take` samples every group, one after another, on all the tiles at once. The samples go to the `size` bytes of
     L1 from `address` on, in the order of `groups`."""
