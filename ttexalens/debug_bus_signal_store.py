@@ -332,7 +332,7 @@ class DebugBusSignalStore:
         """
         Configure debug bus and setup L1 memory registers for sampling
         Relevant documentation for wormhole although it also works on blackhole and quasar in similar or the same way:
-        - https://github.com/tenstorrent/tt-isa-documentation/blob/main/WormholeB0/TensixTile/DebugDaisychain.md
+        - https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/DebugDaisychain.md
         """
         # get daisy and sig selection for group
         daisy_sel, sig_sel = self.group_map[signal_group]
@@ -381,7 +381,7 @@ class DebugBusSignalStore:
         """
         Execute L1 sampling process and wait for completion
         Relevant documentation for wormhole although it also works on blackhole and quasar in similar or the same way:
-        - https://github.com/tenstorrent/tt-isa-documentation/blob/main/WormholeB0/TensixTile/DebugDaisychain.md
+        - https://github.com/tenstorrent/tt-isa-documentation/blob/main/TensixTile/DebugDaisychain.md
         """
         # wait for the last memory location to be written to
         wait_addr = l1_address + ((samples - 1) * self.L1_SAMPLE_SIZE_BYTES)
