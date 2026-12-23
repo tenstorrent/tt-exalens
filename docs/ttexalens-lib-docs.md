@@ -822,7 +822,7 @@ Returns all blocks of a given type
 ```
 dump(self, path: str)
 ```
-Captures the L1, registers and core state of every tile of the device into a new SQLite file. It stops every core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so the device needs a reset afterwards.
+Captures the L1, registers and core state of every tile of the device, and the debug bus of its Tensix tiles, into a new SQLite file. It stops every core of the Tensix, Ethernet and DRAM tiles and overwrites part of L1, so the device needs a reset afterwards.
 - `path` *(str)*: Path of the SQLite file to write; it must not exist yet.
 ### get_block_locations
 
