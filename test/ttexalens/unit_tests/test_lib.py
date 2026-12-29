@@ -1118,11 +1118,10 @@ class TestSafeAccess(unittest.TestCase):
                         device_id,
                         location_str,
                         block_name,
+                        block_info,
                         noc_addr,
                         size,
                         is_accessible,
-                        is_safe_to_read,
-                        is_safe_to_write,
                     )
 
                     # Only run spanning tests for accessible and readable blocks
@@ -1142,11 +1141,10 @@ class TestSafeAccess(unittest.TestCase):
         device_id: int,
         location: str,
         block_name: str,
+        block_info: MemoryMapBlockInfo,
         noc_addr: int,
         size: int,
         is_accessible: bool,
-        is_safe_to_read: bool,
-        is_safe_to_write: bool,
     ):
         """Test access fully inside a block."""
         # Determine test size (small enough to fit in block, min 4 bytes)
@@ -1155,6 +1153,9 @@ class TestSafeAccess(unittest.TestCase):
             return  # Skip tiny blocks
 
         start_addr = noc_addr + (size // 2) - 1
+        # A block can be safe to access in one part and not in another, so judge the span that is accessed.
+        is_safe_to_read = block_info.is_safe_to_read(start_addr, span_size)
+        is_safe_to_write = block_info.is_safe_to_write(start_addr, span_size)
 
         # If block is not accessible, expect all accesses to fail
         if not is_accessible:

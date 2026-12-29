@@ -49,6 +49,7 @@ niu_register_map = {
     "NIU_SLV_NONPOSTED_WR_REQ_STARTED": NocStatusRegisterDescription(offset=0xF0),
     "NIU_SLV_POSTED_WR_REQ_STARTED": NocStatusRegisterDescription(offset=0xF4),
     "NIU_CFG_0": NocConfigurationRegisterDescription(offset=0x0),
+    "NIU_CFG_0_TILE_CLK_OFF": NocConfigurationRegisterDescription(offset=0x0, mask=1 << 12, shift=12),
     "ROUTER_CFG_0": NocConfigurationRegisterDescription(offset=0x4),
     "ROUTER_CFG_1": NocConfigurationRegisterDescription(offset=0x8),
     "ROUTER_CFG_2": NocConfigurationRegisterDescription(offset=0xC),
