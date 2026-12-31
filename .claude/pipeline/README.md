@@ -29,9 +29,7 @@ The documents written for you are short, and the script refuses them over their 
 
 `issue.md` is the issue as it was filed, unchanged. The working detail is in `plan.md` (files, steps, test spec), which you do not have to read. The design cannot change afterwards without a new Gate A. The plan is the roles' starting point: the test writer and the implementer may depart from it inside the design, and list each departure under Deviations in their reports.
 
-**Two candidate designs.** For a new case two planners each write a design and a plan, in `candidates/a/` and `candidates/b/`: one to the brief "the smallest change that meets the issue", the other to "the fix a maintainer would design for the cause, even if it is larger". Each asks its own investigators and sees only its own findings; an investigator reuses an answer the other planner's investigators already found. The plan reviewer critiques both and picks the one that would be better once its findings are fixed, and says whether the two took the same approach; `run pick <case>` makes that one the case's `design.md` and `plan.md`, and its planner answers the critique (see "The thread" below). Only that design reaches Gate A, with the reviewer's reason and a link to the other. `plan_candidates` in `config.json` turns it off. Two planners write different designs only when their briefs lead apart; the Approaches line in each pick shows how often they do.
-
-**The thread.** The plan review is answered the way a pull request review is. The planner answers each must-address and respond-or-justify finding under the plan's Decisions, one line per finding. The same reviewer, continued with `spawn <case> reviewer --mode reply`, reads the answers and the changed design and writes `review/<n>-reply.md`: an `Open: <n>` line, and for each finding closed (the change fixes it, or the answer convinced it) or open (with what would close it). A must-address finding closes only by a change or evidence. A finding on the other candidate counts when it holds for the picked design. While a reply keeps findings open, the planner answers again and the reviewer replies again. `advance plan_review` refuses until the thread is closed or has had `caps.thread` replies (3); what is still open then is shown at Gate A, and a must-address finding goes under "Open findings" in the report and the pull request. The code review has threads of its own, under "Review" below.
+**The thread.** The plan review is answered the way a pull request review is. The planner answers each must-address and respond-or-justify finding under the plan's Decisions, one line per finding. The same reviewer, continued with `spawn <case> reviewer --mode reply`, reads the answers and the changed design and writes `review/<n>-reply.md`: an `Open: <n>` line, and for each finding closed (the change fixes it, or the answer convinced it) or open (with what would close it). A must-address finding closes only by a change or evidence. While a reply keeps findings open, the planner answers again and the reviewer replies again. `advance plan_review` refuses until the thread is closed or has had `caps.thread` replies (3); what is still open then is shown at Gate A, and a must-address finding goes under "Open findings" in the report and the pull request. The code review has threads of its own, under "Review" below.
 
 ## The result: a branch and a draft pull request
 
@@ -111,7 +109,7 @@ Three things auto mode cannot take over: Claude Code's permission prompts (run t
 | Orchestrator | the three pipeline skills in `.claude/skills/` | your session | `sonnet` on command turns | all of your session's tools |
 | Triager | `.claude/agents/triager.md` | subagent | `sonnet` | read, write `triage.md` |
 | Investigator | `.claude/agents/investigator.md` | subagent | `sonnet` | read, search, read-only git, Tenstorrent's public GitHub pages, Glean |
-| Planner | `.claude/agents/planner.md` | subagent | `fable`; `opus` after Gate A | read, write `design.md` and `plan.md` |
+| Planner | `.claude/agents/planner.md` | subagent | `claude-opus-5-6`; `opus` after Gate A | read, write `design.md` and `plan.md` |
 | Reviewer | `.claude/agents/reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read, write its review |
 | Outside reviewer | `.claude/agents/outside-reviewer.md`, on top of `.github/skills/tt-exalens-review/SKILL.md` | subagent | `opus` | read the issue, the diff and the code, write its review |
 | Test writer | `.claude/agents/test-writer.md` | subagent | `opus` | read, search, edit `test/`, run checks |
@@ -183,7 +181,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 |---|---|
 | `take-issue` | an issue from GitHub is triaged first; the issue is taken as it was filed |
 | `validate-design` | before Gate A: `design.md` and `plan.md`, their limits, internal information in the design |
-| `spawn` | before any role starts: right state, approved design, allowed requester, budget, session size, and before the pick a `--candidate` for each planner and its investigators |
+| `spawn` | before any role starts: right state, approved design, allowed requester, budget, session size |
 | `commit` | the test writer commits only `test/`, the implementer never `test/`; the message ends with a `Co-Authored-By` line |
 | `gates` | pre-commit, mypy, basedpyright, lib docs, device-free tests, on the committed state |
 | `scope-check` | changed files against the plan's `## Files` list and the Deviations the roles reported |
@@ -194,7 +192,7 @@ For the tt-metal usage check (AGENTS.md, "Library API"), `new-case` fetches tt-m
 | `hw-list`, `hw-test` | your reservations; the case's tests and command examples on hardware. Only the orchestrator runs them |
 | `cost`, `ledger` | time and dollars of a case so far, with the models the orchestrator ran on; of every resolved issue |
 | `timeline` | a case's events in UTC with its pauses (`--gap` minutes with no agent, build or hardware run going on), and its active time |
-| `guard` | a hook in each agent file, and for the orchestrator in `.claude/settings.json`: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, the planner revises `design.md` and `plan.md` with Edit rather than writing most of a file again, before the pick each candidate planner sees only its own design and findings, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
+| `guard` | a hook in each agent file, and for the orchestrator in `.claude/settings.json`: writes, commands, reads and starts outside the limits are blocked, an agent sees only its own case, an orchestrator driving an auto-mode case changes no pipeline file, the planner revises `design.md` and `plan.md` with Edit rather than writing most of a file again, and a writing role runs only `test`, `commit`, `gates`, `env-check`, `scope-check`, `status`, `lib-docs` and `build` |
 | `guard-stop` | a Stop hook in `.claude/settings.json`: an auto-mode session keeps working until its case is closed, its pull request is open and papa has run |
 | `build`, `finish` | copy or build the native module in the checkout, and rebuild it and the test kernels after a change in `ttexalens/cpp/` or `riscv-src/`, committed or not; close an auto-mode case with the code that exists |
 

@@ -51,19 +51,9 @@ A wrong approach is cheapest to catch here, so be adversarial. Check in this ord
 7. Hardware safety, docs regeneration, and whether "Not verified locally" is honest. Every hardware fact the change adds or changes has sources that state it: the public ones under the design's "Hardware facts", all of them under the plan's Decisions. A fact without a source is a finding.
 8. Is it one reviewable change? Is the design short, free of working detail and of anything internal?
 
-## Two candidates
-
-When the task prompt names candidates a and b, critique both. Pick the one that would serve the issue better once your findings on it are fixed. Count extra code against a design only where the issue does not need it. Begin each finding's title with its candidate, `[a]` or `[b]`. Under the counts line write:
-
-    Pick: <a or b>
-    Approaches: <same or different>
-    Reason: <one or two sentences>
-
-Approaches are the same when both designs change the same behaviour the same way.
-
 ## reply
 
-Read the answers your task prompt names. Under the title write `Open: <n>`, then a line `- <title>: closed | open - <why>` for each must-address and respond-or-justify finding not closed yet. Close one the change fixes or the answer convinces you of; a must-address one needs a change or evidence. A pointer, a miss, or a change that alters a result its answer does not name stays open: say what would close it. A finding on the other candidate counts if it holds for the pick. On a plan raise nothing new. On a diff, add findings only on the changes since your last look, reviewed as in diff mode, and count them in `Open`.
+Read the answers your task prompt names. Under the title write `Open: <n>`, then a line `- <title>: closed | open - <why>` for each must-address and respond-or-justify finding not closed yet. Close one the change fixes or the answer convinces you of; a must-address one needs a change or evidence. A pointer, a miss, or a change that alters a result its answer does not name stays open: say what would close it. On a plan raise nothing new. On a diff, add findings only on the changes since your last look, reviewed as in diff mode, and count them in `Open`.
 
 ## diff (code review)
 

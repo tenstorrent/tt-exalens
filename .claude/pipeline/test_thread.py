@@ -130,7 +130,7 @@ class ThreadTest(unittest.TestCase):
 
     def test_a_reply_is_counted_and_gets_its_own_file(self) -> None:
         self.planner_returns(minute=2)
-        fields = dict(case=CASE, role="reviewer", mode="reply", resume=None, after=None, asker=None, candidate=None)
+        fields = dict(case=CASE, role="reviewer", mode="reply", resume=None, after=None, asker=None)
         with (
             mock.patch.object(pipeline, "session_tokens", return_value=0),
             contextlib.redirect_stdout(io.StringIO()) as output,
@@ -268,7 +268,7 @@ class CodeThreadTest(unittest.TestCase):
     def spawn_outside(self, resume: str | None) -> str:
         fields = dict(case=CODE_CASE, role="outside-reviewer", mode=None, resume=resume, after=None, asker=None)
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            pipeline.cmd_spawn(argparse.Namespace(**fields, candidate=None))
+            pipeline.cmd_spawn(argparse.Namespace(**fields))
         return output.getvalue()
 
     def test_an_outside_reply_reads_only_its_answers_and_the_changes(self) -> None:

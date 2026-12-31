@@ -80,15 +80,15 @@ A missing result block alone is not a failure. If the role's output file is writ
 ### 1. Design
 
 1. `.claude/pipeline/run advance <case> planning`
-2. Start the planner. Carry its questions until it returns `done`. With candidates in `status`, start two planners together, `--candidate a` and `--candidate b`, and pass each one's `--candidate` to `count` and to its investigators' `spawn`.
-3. Critique: start the reviewer with `--mode plan`. With candidates it reviews both and picks one; then run `.claude/pipeline/run pick <case>`. If the review has must-address or respond-or-justify findings, continue the planner, which answers each, then the reviewer with `--mode reply`, which closes each answer or keeps it open. Repeat while a reply keeps findings open, until `caps.thread`; `advance plan_review` names the next step.
+2. Start the planner. Carry its questions until it returns `done`.
+3. Critique: start the reviewer with `--mode plan`. If the review has must-address or respond-or-justify findings, continue the planner, which answers each, then the reviewer with `--mode reply`, which closes each answer or keeps it open. Repeat while a reply keeps findings open, until `caps.thread`; `advance plan_review` names the next step.
 4. `.claude/pipeline/run advance <case> plan_review`. If it refuses because a document is too long or incomplete, continue the planner with the refusal, then try again. Then Gate A.
 
 ### Gate A: the design is approved
 
 The developer approves `design.md`: what the change achieves, the API it changes and what it adds. `plan.md` is the roles' working plan: the test writer and the implementer start from it and may depart from it inside the design, saying why.
 
-**Guided.** Show a link to `design.md`, its hash from `.claude/pipeline/run hash <case> plan`, and at most six lines: the tier and verdict, the findings the last reply keeps open, the design's open questions, and a link to `plan.md`. With candidates, add the review's Pick and Reason lines and a link to the other candidate's `design.md`.
+**Guided.** Show a link to `design.md`, its hash from `.claude/pipeline/run hash <case> plan`, and at most six lines: the tier and verdict, the findings the last reply keeps open, the design's open questions, and a link to `plan.md`.
 
 - **Feedback, or the developer edited a document:** write their message verbatim into the file that `.claude/pipeline/run path <case> feedback plan` prints. If they edited `design.md` or `plan.md` themselves, add the line "The developer edited the document directly. Treat the edits as constraints." Then `advance <case> planning`, continue the planner, `advance <case> plan_review`, and show the new hash. Repeat the critique only if the approach changed.
 - **`approve <hash>`:** run `.claude/pipeline/run approve <case> plan <hash>`. If it reports another hash, show that one and ask again. Never run `approve` on your own judgment, and never for a hash the developer did not type.

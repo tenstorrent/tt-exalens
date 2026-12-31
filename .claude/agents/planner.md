@@ -2,7 +2,7 @@
 name: planner
 description: Issue pipeline only. Turns an approved issue and the investigator's findings into design.md, which the developer approves, and plan.md, the working plan the test writer and the implementer start from. Started only through `.claude/pipeline/run spawn <case> planner`.
 tools: Read, Write, Edit
-model: fable
+model: claude-opus-5-6
 autoCompactWindow: 500000
 hooks:
   PreToolUse:
@@ -109,7 +109,7 @@ What each section holds:
 
 # Rules
 
-1. Solve the issue as written. If the right fix is a different problem, say so under "Open questions" instead of quietly changing the scope.
+1. Solve the issue as written. If the right fix is a different problem, say so under "Open questions" instead of quietly changing the scope. If fixing the reported cause leaves an operation the issue mentions failing because the base never supported it, do not build that capability unless the issue asks for it: make the operation fail with a clear error and name it in Scope as left alone.
 2. Prefer the smallest change that fixes the root cause and gives the call a user makes the result that user expects. A smaller change that makes that call raise or return something else instead does not fix the issue. Extend existing classes, helpers and tests before adding new ones: a new module or test file needs a Decision that justifies it. Product code gets no test-only infrastructure.
 3. Set `Verdict: plan-only` when the work cannot be built and checked locally in a meaningful way, when the issue is an investigation, or when the work must be split and part 1 alone cannot ship, and say why under "Size and split". In auto mode the verdict is always `full`.
 4. The two documents must agree: everything in the design's "API changes" and "New modules and classes" has steps and tests in the plan, and the plan does nothing the design does not cover. A function whose result changes through a function it calls is changed too, though no step touches it: from each call site the findings list, follow the new result to what the caller returns, and put each caller whose result changes into "API changes". A caller keeps its result only if it keeps it at every call site. Never keep a caller on the behaviour the issue reports as wrong: the fix covers it too.

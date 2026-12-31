@@ -14,7 +14,6 @@
   "mirror_branch": true,
   "auto_stop_limit": 6,
   "outside_review": true,
-  "plan_candidates": true,
   "ci": {"enabled": true, "poll_seconds": 120, "start_minutes": 30, "timeout_minutes": 360},
   "pr_footer": "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
   "caps": {
@@ -94,7 +93,9 @@
   "prices": {
     "_note": "USD per million tokens. A 5-minute cache write costs 1.25 x input, a 1-hour write 2 x input; fast mode doubles all",
     "claude-fable-5-2": {"input": 8.0, "output": 40.0, "cache_read": 0.2},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0, "cache_read": 0.2},
     "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.2},
+    "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cache_read": 0.1},
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.1},
     "claude-haiku-5-5": {"input": 0.1, "output": 0.5, "cache_read": 0.01}
   },
@@ -119,10 +120,10 @@
     ".claude/agents/investigator.md": 1249,
     ".claude/agents/outside-reviewer.md": 981,
     ".claude/agents/papa.md": 1155,
-    ".claude/agents/planner.md": 2535,
-    ".claude/agents/reviewer.md": 1740,
+    ".claude/agents/planner.md": 2580,
+    ".claude/agents/reviewer.md": 1641,
     ".claude/agents/test-writer.md": 2054,
     ".claude/agents/triager.md": 775,
-    ".claude/skills/resolve-issue/SKILL.md": 5200
+    ".claude/skills/resolve-issue/SKILL.md": 5141
   }
 }
